@@ -469,7 +469,8 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
         </span>
       ) : null;
 
-      let repsTxt = ej.Series || '';
+      const seriesLimpia = String(ej.Series || '').trim();
+      let repsTxt = seriesLimpia === 'S/N' ? '' : seriesLimpia;
       if (ej.Peso && String(ej.Peso).trim() !== '') {
         repsTxt += (repsTxt ? ' · ' : '') + `⚖️ ${ej.Peso}`;
       }

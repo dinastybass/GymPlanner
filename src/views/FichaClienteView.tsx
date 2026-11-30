@@ -999,7 +999,8 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
         detallesArr.push(`Mat: ${ej.Material_Adaptacion}`);
       }
 
-      let prescTxt = ej.Series || '';
+      const seriesLimpia = String(ej.Series || '').trim();
+      let prescTxt = seriesLimpia === 'S/N' ? '' : seriesLimpia;
       if (ej.Peso && String(ej.Peso).trim() !== '') {
         prescTxt += (prescTxt ? ' · ' : '') + `⚖️ ${ej.Peso}`;
       }
