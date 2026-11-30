@@ -663,8 +663,9 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
     ];
     const isCustomSub = subGuardado && !knownSubOptions.includes(subGuardado);
 
-    const seriesGuardada = ej.Series || '';
-    const isCustomSeries = seriesGuardada && !seriesMaster.includes(seriesGuardada);
+    const rawSeries = String(ej.Series || '').trim();
+    const seriesGuardada = rawSeries === 'S/N' ? '' : rawSeries;
+    const isCustomSeries = !seriesGuardada || !seriesMaster.includes(seriesGuardada);
 
     setFormEx({
       id_ejercicio: ej.id_ejercicio || '',
@@ -698,7 +699,7 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
 
     const seriesVal =
       formEx.seriesSelect === 'CUSTOM'
-        ? formEx.seriesCustom.trim() || 'S/N'
+        ? formEx.seriesCustom.trim()
         : formEx.seriesSelect;
 
     const subgrupoFinal =
@@ -958,7 +959,8 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
                 detallesArr.push(`Mat: ${ej.Material_Adaptacion}`);
               }
 
-              let prescStr = ej.Series || '';
+              const seriesLimpia = String(ej.Series || '').trim();
+              let prescStr = seriesLimpia === 'S/N' ? '' : seriesLimpia;
               if (ej.Peso && String(ej.Peso).trim() !== '') {
                 prescStr += (prescStr ? ' · ' : '') + `⚖️ ${ej.Peso}`;
               }
