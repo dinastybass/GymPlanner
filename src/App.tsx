@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, Suspense, lazy } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { UndoProvider } from './context/UndoContext';
 import { Navbar } from './components/Navbar';
@@ -6,20 +6,63 @@ import { OfflineStatusBanner } from './components/OfflineStatusBanner';
 import { ToastNotification } from './components/ToastNotification';
 import { LoginView } from './views/LoginView';
 import { PlanificacionView } from './views/PlanificacionView';
-import { ProgramarSesionView } from './views/ProgramarSesionView';
-import { AgendaView } from './views/AgendaView';
-import { ClientesView } from './views/ClientesView';
-import { FichaClienteView } from './views/FichaClienteView';
-import { EjerciciosView } from './views/EjerciciosView';
-import { FichaEjercicioView } from './views/FichaEjercicioView';
-import { PlantillasView } from './views/PlantillasView';
-import { EditarPlantillaView } from './views/EditarPlantillaView';
-import { MaestrosView } from './views/MaestrosView';
-import { ProgramacionesPendientesView } from './views/ProgramacionesPendientesView';
-import { PantallaSalaView } from './views/PantallaSalaView';
 import { esRolProyectorSala } from './services/maestrosService';
 import { precargarDatosOfflineEnSegundoPlano } from './services/offlineSyncService';
 import { asegurarBackupDiarioAutomaticoEnDrive } from './services/backupService';
+
+// Carga diferida (lazy loading) para las pestañas y vistas secundarias
+const ProgramarSesionView = lazy(() =>
+  import('./views/ProgramarSesionView').then(m => ({ default: m.ProgramarSesionView }))
+);
+const AgendaView = lazy(() =>
+  import('./views/AgendaView').then(m => ({ default: m.AgendaView }))
+);
+const ClientesView = lazy(() =>
+  import('./views/ClientesView').then(m => ({ default: m.ClientesView }))
+);
+const FichaClienteView = lazy(() =>
+  import('./views/FichaClienteView').then(m => ({ default: m.FichaClienteView }))
+);
+const EjerciciosView = lazy(() =>
+  import('./views/EjerciciosView').then(m => ({ default: m.EjerciciosView }))
+);
+const FichaEjercicioView = lazy(() =>
+  import('./views/FichaEjercicioView').then(m => ({ default: m.FichaEjercicioView }))
+);
+const PlantillasView = lazy(() =>
+  import('./views/PlantillasView').then(m => ({ default: m.PlantillasView }))
+);
+const EditarPlantillaView = lazy(() =>
+  import('./views/EditarPlantillaView').then(m => ({ default: m.EditarPlantillaView }))
+);
+const MaestrosView = lazy(() =>
+  import('./views/MaestrosView').then(m => ({ default: m.MaestrosView }))
+);
+const ProgramacionesPendientesView = lazy(() =>
+  import('./views/ProgramacionesPendientesView').then(m => ({
+    default: m.ProgramacionesPendientesView
+  }))
+);
+const PantallaSalaView = lazy(() =>
+  import('./views/PantallaSalaView').then(m => ({ default: m.PantallaSalaView }))
+);
+
+const TabLoadingFallback: React.FC = () => (
+  <div
+    style={{
+      padding: '48px 20px',
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: 12,
+      color: 'var(--text-muted)',
+      fontSize: '0.95rem'
+    }}
+  >
+    <div>Cargando sección...</div>
+  </div>
+);
 
 const VALID_TABS = new Set([
   'planificacion',
@@ -291,7 +334,9 @@ const AppContent: React.FC = () => {
     return (
       <>
         <OfflineStatusBanner />
-        <PantallaSalaView onBack={() => handleNavigate('planificacion')} />
+        <Suspense fallback={<TabLoadingFallback />}>
+          <PantallaSalaView onBack={() => handleNavigate('planificacion')} />
+        </Suspense>
       </>
     );
   }
@@ -307,27 +352,29 @@ const AppContent: React.FC = () => {
       />
 
       <main style={{ flexGrow: 1 }}>
-        {activeTab === 'planificacion' && <PlanificacionView onNavigate={handleNavigate} />}
-        {activeTab === 'programar_sesion' && (
-          <ProgramarSesionView sessionId={routeParam} onNavigate={handleNavigate} />
-        )}
-        {activeTab === 'agenda' && <AgendaView onNavigate={handleNavigate} />}
-        {activeTab === 'clientes' && <ClientesView onNavigate={handleNavigate} />}
-        {activeTab === 'ficha_cliente' && (
-          <FichaClienteView clientId={routeParam} onNavigate={handleNavigate} />
-        )}
-        {activeTab === 'ejercicios' && <EjerciciosView onNavigate={handleNavigate} />}
-        {activeTab === 'ficha_ejercicio' && (
-          <FichaEjercicioView exerciseId={routeParam} onNavigate={handleNavigate} />
-        )}
-        {activeTab === 'plantillas' && <PlantillasView onNavigate={handleNavigate} />}
-        {activeTab === 'editar_plantilla' && (
-          <EditarPlantillaView plantillaId={routeParam} onNavigate={handleNavigate} />
-        )}
-        {activeTab === 'maestros' && <MaestrosView />}
-        {activeTab === 'pendientes' && (
-          <ProgramacionesPendientesView onNavigate={handleNavigate} />
-        )}
+        <Suspense fallback={<TabLoadingFallback />}>
+          {activeTab === 'planificacion' && <PlanificacionView onNavigate={handleNavigate} />}
+          {activeTab === 'programar_sesion' && (
+            <ProgramarSesionView sessionId={routeParam} onNavigate={handleNavigate} />
+          )}
+          {activeTab === 'agenda' && <AgendaView onNavigate={handleNavigate} />}
+          {activeTab === 'clientes' && <ClientesView onNavigate={handleNavigate} />}
+          {activeTab === 'ficha_cliente' && (
+            <FichaClienteView clientId={routeParam} onNavigate={handleNavigate} />
+          )}
+          {activeTab === 'ejercicios' && <EjerciciosView onNavigate={handleNavigate} />}
+          {activeTab === 'ficha_ejercicio' && (
+            <FichaEjercicioView exerciseId={routeParam} onNavigate={handleNavigate} />
+          )}
+          {activeTab === 'plantillas' && <PlantillasView onNavigate={handleNavigate} />}
+          {activeTab === 'editar_plantilla' && (
+            <EditarPlantillaView plantillaId={routeParam} onNavigate={handleNavigate} />
+          )}
+          {activeTab === 'maestros' && <MaestrosView />}
+          {activeTab === 'pendientes' && (
+            <ProgramacionesPendientesView onNavigate={handleNavigate} />
+          )}
+        </Suspense>
       </main>
 
       <footer className="app-legal-footer">
