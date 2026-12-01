@@ -40,6 +40,8 @@ const ROUTE_STORAGE_KEY = 'gym_active_route_v1';
 
 function leerRutaInicial(): { tab: string; param: string } {
   try {
+    // Al abrir o recargar la aplicación, asegurar que la pestaña Hoy se sitúe siempre en el día actual
+    sessionStorage.removeItem('gym_planificacion_date');
     const rawHash = (window.location.hash || '').replace(/^#/, '').trim();
     if (rawHash) {
       const slashIdx = rawHash.indexOf('/');
@@ -220,6 +222,14 @@ const AppContent: React.FC = () => {
     }
     if (!canAccessTab(tab)) {
       return;
+    }
+    if (tab === 'planificacion') {
+      try {
+        sessionStorage.removeItem('gym_planificacion_date');
+      } catch {
+        // ignore
+      }
+      window.dispatchEvent(new CustomEvent('gym:reset-hoy-date'));
     }
     if (tab === activeTab && param === routeParam) return;
 

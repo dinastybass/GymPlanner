@@ -51,12 +51,26 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
   const moduloSmallGroupActivo = esModuloActivo('small_group');
   const puedeRegistrarPR = hasPermission('progreso_pr', 'crear') || hasPermission('progreso_pr', 'editar');
 
+  const obtenerClaveDiaLocal = () => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')}`;
+  };
+
   const [currentDate, setCurrentDate] = useState<Date>(() => {
     try {
       const saved = sessionStorage.getItem('gym_planificacion_date');
       if (saved) {
-        const parsed = new Date(saved);
-        if (!isNaN(parsed.getTime())) return parsed;
+        const parsedObj = JSON.parse(saved);
+        if (
+          parsedObj &&
+          parsedObj.savedOnDay === obtenerClaveDiaLocal() &&
+          parsedObj.dateISO
+        ) {
+          const parsed = new Date(parsedObj.dateISO);
+          if (!isNaN(parsed.getTime())) return parsed;
+        }
       }
     } catch {
       // Fallback below
@@ -66,7 +80,13 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
 
   useEffect(() => {
     try {
-      sessionStorage.setItem('gym_planificacion_date', currentDate.toISOString());
+      sessionStorage.setItem(
+        'gym_planificacion_date',
+        JSON.stringify({
+          dateISO: currentDate.toISOString(),
+          savedOnDay: obtenerClaveDiaLocal()
+        })
+      );
     } catch {
       // Ignore storage errors
     }
@@ -81,6 +101,14 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
   const [diasSemanaPills, setDiasSemanaPills] = useState<string[]>([
     'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes'
   ]);
+
+  useEffect(() => {
+    const handleResetHoy = () => {
+      setCurrentDate(obtenerFechaOperativaEfectiva(diasSemanaPills).targetDate);
+    };
+    window.addEventListener('gym:reset-hoy-date', handleResetHoy);
+    return () => window.removeEventListener('gym:reset-hoy-date', handleResetHoy);
+  }, [diasSemanaPills]);
   const [rangoManana, setRangoManana] = useState('08:00-12:30');
   const [rangoTarde, setRangoTarde] = useState('16:00-20:30');
 
@@ -339,7 +367,7 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
   // Grouping sessions
   const sesionesManana: any[] = [];
   const sesionesTarde: any[] = [];
-  const smallGroupsMap: Record<string, { idCli: string; nomCli: string }[]> = {};
+  const sesionesSG: any[] = [];
 
   sesionesRaw.forEach(s => {
     const idCliente = s.id_cliente || s.ID_Cliente || '';
@@ -359,13 +387,13 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
     if (tipo.includes('small') || tipo.includes('group')) {
       const endHora = (hora + 1).toString().padStart(2, '0');
       const rangeStr = `${timeStr}-${endHora}:${minutos}`;
-      if (!smallGroupsMap[rangeStr]) smallGroupsMap[rangeStr] = [];
-      const yaExiste = smallGroupsMap[rangeStr].some(
-        c => (idCliente && c.idCli === idCliente) || c.nomCli === nombreCliente
-      );
-      if (!yaExiste) {
-        smallGroupsMap[rangeStr].push({ idCli: idCliente || '', nomCli: nombreCliente });
-      }
+      sesionesSG.push({
+        ...s,
+        id_cliente: idCliente,
+        nombreCliente,
+        timeStr,
+        rangeStr
+      });
     } else {
       const item = { ...s, id_cliente: idCliente, nombreCliente, timeStr };
       if (hora < 14) sesionesManana.push(item);
@@ -377,10 +405,25 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
   const sesionesMananaComp = sesionesManana.filter(s => esSesionCompletada(s));
   const sesionesTardeNoComp = sesionesTarde.filter(s => !esSesionCompletada(s));
   const sesionesTardeComp = sesionesTarde.filter(s => esSesionCompletada(s));
+  const sesionesSGNoComp = sesionesSG.filter(s => !esSesionCompletada(s));
+  const sesionesSGComp = sesionesSG.filter(s => esSesionCompletada(s));
 
-  const sgTimeRanges = Object.keys(smallGroupsMap);
+  const gruposSGPorHora: { rangeStr: string; firstSessionId: string; sesiones: any[] }[] = [];
+  sesionesSG.forEach(s => {
+    let grupo = gruposSGPorHora.find(g => g.rangeStr === s.rangeStr);
+    if (!grupo) {
+      grupo = {
+        rangeStr: s.rangeStr,
+        firstSessionId: s.id,
+        sesiones: []
+      };
+      gruposSGPorHora.push(grupo);
+    }
+    grupo.sesiones.push(s);
+  });
+
   const totalSesiones =
-    sesionesManana.length + sesionesTarde.length + (moduloSmallGroupActivo ? sgTimeRanges.length : 0);
+    sesionesManana.length + sesionesTarde.length + (moduloSmallGroupActivo ? sesionesSG.length : 0);
 
   const nowLocal = new Date();
   const startOfTodayUTC = new Date(
@@ -962,7 +1005,7 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
           <div className="section-header" onClick={() => setOpenSG(!openSG)}>
             <div className="section-title">
               <h2>Small Groups</h2>
-              <span>{`${sgTimeRanges.length} sesiones`}</span>
+              <span>{`${sesionesSG.length} sesiones (${sesionesSGNoComp.length} no completadas · ${sesionesSGComp.length} completadas)`}</span>
             </div>
             <span
               className="chevron-icon"
@@ -976,46 +1019,113 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
 
           {openSG && (
             <div className="section-content">
-              <div className="cards-grid">
-                {sgTimeRanges.length === 0 ? (
-                  <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
-                    No hay Small Groups programados hoy.
-                  </div>
-                ) : (
-                  sgTimeRanges.map(rango => {
-                    const clients = smallGroupsMap[rango];
-                    return (
-                      <div key={rango} className="sg-card">
-                        <div className="sg-time">
+              {sesionesSG.length === 0 ? (
+                <div style={{ color: 'var(--text-muted)', fontSize: '0.9rem' }}>
+                  No hay Small Groups programados hoy.
+                </div>
+              ) : (
+                gruposSGPorHora.map(grupo => (
+                  <div key={grupo.rangeStr} className="subsection-group">
+                    <div className="subsection-header" style={{ cursor: 'default' }}>
+                      <div className="subsection-title">
+                        <span className="subsection-label">
                           <span className="ui-icon">🕒</span>
-                          <span>{rango}</span>
-                        </div>
-                        <div className="sg-clients">
-                          {clients.map((c, idx) => (
-                            <React.Fragment key={idx}>
-                              {idx > 0 && ' · '}
-                              {c.idCli && puedeVerClientes ? (
-                                <a
-                                  href={`#ficha_cliente/${c.idCli}`}
-                                  className="client-link"
-                                  onClick={e => {
-                                    e.preventDefault();
-                                    onNavigate('ficha_cliente', c.idCli);
-                                  }}
-                                >
-                                  {c.nomCli}
-                                </a>
-                              ) : (
-                                c.nomCli
-                              )}
-                            </React.Fragment>
-                          ))}
-                        </div>
+                          <span>{grupo.rangeStr}</span>
+                        </span>
+                        <span className="subsection-count">{grupo.sesiones.length}</span>
                       </div>
-                    );
-                  })
-                )}
-              </div>
+                      {puedeVerProgramacionSesiones && grupo.firstSessionId && (
+                        <a
+                          href={`#programar_sesion/${grupo.firstSessionId}`}
+                          className="link"
+                          style={{ fontWeight: 700, fontSize: '0.86rem' }}
+                          onClick={e => {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            onNavigate('programar_sesion', grupo.firstSessionId);
+                          }}
+                        >
+                          {puedeEditarProgramacionSesiones ? 'Rutina SG' : 'Ver Rutina'}
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="subsection-body">
+                      <div className="sg-mini-cards-grid">
+                        {grupo.sesiones.map(s => {
+                          const isCompleted = esSesionCompletada(s);
+                          const isOverdue = !isCompleted && s.fecha < startOfTodayUTC;
+
+                          let statusClass = 'status';
+                          let statusContent: React.ReactNode = (
+                            <>
+                              <span className="ui-icon">⚪</span>
+                              <span>Pendiente</span>
+                            </>
+                          );
+                          if (isCompleted) {
+                            statusClass = 'status completed';
+                            statusContent = (
+                              <>
+                                <span className="ui-icon">🟢</span>
+                                <span>Completada</span>
+                              </>
+                            );
+                          } else if (isOverdue) {
+                            statusClass = 'status overdue';
+                            statusContent = (
+                              <>
+                                <span className="ui-icon">🔴</span>
+                                <span>Vencida</span>
+                              </>
+                            );
+                          }
+
+                          return (
+                            <div
+                              key={s.id}
+                              className={`sg-person-mini-card ${isCompleted ? 'completed' : ''}`}
+                            >
+                              <span className="sg-person-mini-name">
+                                {s.id_cliente && puedeVerClientes ? (
+                                  <a
+                                    href={`#ficha_cliente/${s.id_cliente}`}
+                                    className="client-link"
+                                    onClick={e => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      onNavigate('ficha_cliente', s.id_cliente);
+                                    }}
+                                  >
+                                    {s.nombreCliente}
+                                  </a>
+                                ) : (
+                                  s.nombreCliente
+                                )}
+                              </span>
+
+                              <div
+                                className={statusClass}
+                                style={{ cursor: puedeEditarEstadoSesion ? 'pointer' : 'default' }}
+                                onClick={e => handleToggleStatus(e, s)}
+                                title={
+                                  puedeEditarEstadoSesion
+                                    ? isCompleted
+                                      ? 'Marcar Como Pendiente'
+                                      : 'Marcar Como Completada'
+                                    : ''
+                                }
+                              >
+                                {statusContent}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           )}
         </>

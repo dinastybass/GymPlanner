@@ -177,12 +177,6 @@ export function obtenerFechaOperativaEfectiva(
   );
   let rolledOver = false;
 
-  // Viernes a partir de las 21:00 -> abrir ya la siguiente semana / próximo día laborable
-  if (target.getDay() === 5 && nowInput.getHours() >= 21) {
-    target.setDate(target.getDate() + 1);
-    rolledOver = true;
-  }
-
   // Saltar cualquier día no configurado en Maestros (Agenda -> Días de la semana)
   let guard = 0;
   while (!workingDays.has(target.getDay()) && guard < 14) {

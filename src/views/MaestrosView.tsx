@@ -74,6 +74,7 @@ export const MaestrosView: React.FC = () => {
   const [matrizPermisosGlobal, setMatrizPermisosGlobal] = useState<
     Record<string, Record<string, PermisoAccion>>
   >({});
+  const matrizPermisosRef = useRef<Record<string, Record<string, PermisoAccion>>>({});
   const [usuariosAuthGlobal, setUsuariosAuthGlobal] = useState<any[]>([]);
   const [rolSeleccionadoPermisos, setRolSeleccionadoPermisos] = useState('programador');
 
@@ -211,12 +212,13 @@ export const MaestrosView: React.FC = () => {
     try {
       const [maestros, matriz, users, listaBackups, cfgDrive] = await Promise.all([
         cargarTodosLosMaestros(true),
-        cargarMatrizPermisos(),
+        cargarMatrizPermisos(true),
         cargarUsuariosAutenticacion(),
         listarVersionesBackup(),
         cargarConfigGoogleDrive()
       ]);
       setMapaMaestros(maestros);
+      matrizPermisosRef.current = matriz;
       setMatrizPermisosGlobal(matriz);
       setUsuariosAuthGlobal(users);
       if (cfgDrive) {
@@ -718,8 +720,12 @@ export const MaestrosView: React.FC = () => {
   ) => {
     if ((!esAdmin && !puedeEditarPerfiles) || esRolAdmin(rolTarget)) return;
 
-    const prevMatriz = clonarProfundo(matrizPermisosGlobal);
-    const nextMatriz = clonarProfundo(matrizPermisosGlobal);
+    const baseActual =
+      Object.keys(matrizPermisosRef.current).length > 0
+        ? matrizPermisosRef.current
+        : matrizPermisosGlobal;
+    const prevMatriz = clonarProfundo(baseActual);
+    const nextMatriz = clonarProfundo(baseActual);
 
     const estadoBaseRol = obtenerPermisosRolDesdeMatriz(nextMatriz, rolTarget);
     // Limpiar posibles claves duplicadas con distinta grafía/acento del mismo rol
@@ -749,6 +755,7 @@ export const MaestrosView: React.FC = () => {
       nextMatriz[rolTarget][permId].borrar = false;
     }
 
+    matrizPermisosRef.current = nextMatriz;
     setMatrizPermisosGlobal(nextMatriz);
 
     try {
@@ -760,7 +767,7 @@ export const MaestrosView: React.FC = () => {
             type: 'set',
             collection: 'maestros',
             id: 'config_permisos_roles',
-            data: { schema_version: 3, roles: prevMatriz }
+            data: { schema_version: 4, roles: prevMatriz }
           }
         ],
         redoOps: [
@@ -768,7 +775,7 @@ export const MaestrosView: React.FC = () => {
             type: 'set',
             collection: 'maestros',
             id: 'config_permisos_roles',
-            data: { schema_version: 3, roles: nextMatriz }
+            data: { schema_version: 4, roles: nextMatriz }
           }
         ],
         showToast: true,
@@ -776,6 +783,7 @@ export const MaestrosView: React.FC = () => {
       });
     } catch (e) {
       console.error(e);
+      matrizPermisosRef.current = prevMatriz;
       setMatrizPermisosGlobal(prevMatriz);
       alert('Error al guardar el cambio de permisos.');
     }
@@ -796,8 +804,12 @@ export const MaestrosView: React.FC = () => {
       return;
     }
 
-    const prevMatriz = clonarProfundo(matrizPermisosGlobal);
-    const nextMatriz = clonarProfundo(matrizPermisosGlobal);
+    const baseActual =
+      Object.keys(matrizPermisosRef.current).length > 0
+        ? matrizPermisosRef.current
+        : matrizPermisosGlobal;
+    const prevMatriz = clonarProfundo(baseActual);
+    const nextMatriz = clonarProfundo(baseActual);
     Object.keys(nextMatriz).forEach(k => {
       if (k !== rolTarget) {
         const kNorm = k.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
@@ -809,6 +821,7 @@ export const MaestrosView: React.FC = () => {
     });
     nextMatriz[rolTarget] = PermisosPorDefectoParaRol(rolTarget);
 
+    matrizPermisosRef.current = nextMatriz;
     setMatrizPermisosGlobal(nextMatriz);
 
     try {
@@ -820,7 +833,7 @@ export const MaestrosView: React.FC = () => {
             type: 'set',
             collection: 'maestros',
             id: 'config_permisos_roles',
-            data: { schema_version: 3, roles: prevMatriz }
+            data: { schema_version: 4, roles: prevMatriz }
           }
         ],
         redoOps: [
@@ -828,7 +841,7 @@ export const MaestrosView: React.FC = () => {
             type: 'set',
             collection: 'maestros',
             id: 'config_permisos_roles',
-            data: { schema_version: 3, roles: nextMatriz }
+            data: { schema_version: 4, roles: nextMatriz }
           }
         ],
         showToast: true,
@@ -836,6 +849,7 @@ export const MaestrosView: React.FC = () => {
       });
     } catch (e) {
       console.error(e);
+      matrizPermisosRef.current = prevMatriz;
       setMatrizPermisosGlobal(prevMatriz);
       alert('No se pudieron restaurar los permisos.');
     }

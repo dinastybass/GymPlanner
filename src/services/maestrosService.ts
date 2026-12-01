@@ -20,7 +20,7 @@ import {
 
 const CACHE_KEY = 'gym_maestros_doc_map_v8';
 const PROGRAMADORES_CACHE_KEY = 'gym_programadores_cache_v1';
-const MATRIZ_PERMISOS_CACHE_KEY = 'gym_matriz_permisos_cache_v3';
+const MATRIZ_PERMISOS_CACHE_KEY = 'gym_matriz_permisos_cache_v4';
 
 export function onCatalogoMaestrosChanged(
   callback: (event: SharedCacheChangeEvent) => void
@@ -827,9 +827,7 @@ export function PermisosPorDefectoParaRol(nombreRol: string): Record<string, Per
         mapa[p.id] = { ver: true, editar: true, crear: true, borrar: false };
       } else if (p.id === 'clientes') {
         mapa[p.id] = { ver: true, editar: true, crear: false, borrar: false };
-      } else if (p.id === 'maestros' || p.id === 'perfiles_roles') {
-        mapa[p.id] = { ver: true, editar: false, crear: false, borrar: false };
-      } else if (p.id === 'copias_seguridad') {
+      } else if (p.id === 'maestros' || p.id === 'perfiles_roles' || p.id === 'copias_seguridad') {
         mapa[p.id] = { ver: false, editar: false, crear: false, borrar: false };
       } else {
         mapa[p.id] = { ver: true, editar: true, crear: true, borrar: true };
@@ -837,6 +835,56 @@ export function PermisosPorDefectoParaRol(nombreRol: string): Record<string, Per
     }
   });
   return mapa;
+}
+
+async function asegurarDocumentoSuperAdminEnFirestore(): Promise<void> {
+  if (!esCorreoSuperAdmin(auth.currentUser?.email)) return;
+  try {
+    const superRef = doc(db, 'usuarios_app', SUPERADMIN_EMAIL);
+    const superSnap = await getDoc(superRef);
+    if (!superSnap.exists() || superSnap.data()?.rol !== 'admin') {
+      await fbSetDoc(
+        superRef,
+        {
+          email: SUPERADMIN_EMAIL,
+          nombre: 'SuperAdmin',
+          alias: 'SuperAdmin',
+          rol: 'admin',
+          es_programador: false
+        },
+        { merge: true }
+      );
+    }
+  } catch {
+    // Silencioso si no hay red
+  }
+}
+
+function unificarListaNombresRol(listas: string[][]): string[] {
+  const resultado: string[] = [];
+  const vistosNorm = new Set<string>();
+  for (const lista of listas) {
+    for (const raw of lista) {
+      const limpio = String(raw || '').trim();
+      if (!limpio) continue;
+      const norm = limpio
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '');
+      const keyUnica = esRolBasico(limpio)
+        ? '__rol_basico__'
+        : esRolAdmin(limpio)
+        ? '__rol_admin__'
+        : esRolProyectorSala(limpio)
+        ? '__rol_proyector__'
+        : norm;
+      if (!vistosNorm.has(keyUnica)) {
+        vistosNorm.add(keyUnica);
+        resultado.push(limpio);
+      }
+    }
+  }
+  return resultado;
 }
 
 function buscarEntradaRolEnObjeto(
@@ -964,27 +1012,44 @@ export async function asegurarRolesYPermisosIniciales(): Promise<{ roles: string
       }
     }
 
-    const rolesSet = new Set(['admin', 'programador', 'Básico', 'Proyector Sala', ...rolesExistentes]);
+    const rolesUnificados = unificarListaNombresRol([
+      rolesExistentes,
+      ['admin', 'programador', 'Básico', 'Proyector Sala']
+    ]);
 
     const matrizRef = doc(db, "maestros", "config_permisos_roles");
     const matrizSnap = await getDoc(matrizRef);
     const schemaVersion = matrizSnap.exists() ? Number(matrizSnap.data()?.schema_version || 0) : 0;
-    const esVersion3 = schemaVersion === 3;
+    const esVersion4 = schemaVersion === 4;
     const rolesExistentesMatriz = schemaVersion >= 2 ? (matrizSnap.data()?.roles || {}) : {};
     const matrizLimpia: MatrizPermisos = {};
 
-    Array.from(rolesSet).forEach(rol => {
+    rolesUnificados.forEach(rol => {
       const defaultsRol = PermisosPorDefectoParaRol(rol);
-      // En la migración a schema_version 3, el rol Básico queda inicializado con sus permisos limpios marcados en la matriz
-      if (!esVersion3 && esRolBasico(rol)) {
+      // En la migración a schema_version 4, el rol Básico queda con sus permisos limpios
+      if (!esVersion4 && esRolBasico(rol)) {
         matrizLimpia[rol] = { ...defaultsRol };
         return;
       }
       const prevRol = buscarEntradaRolEnObjeto(rolesExistentesMatriz, rol) || {};
+      const esProg = !esRolAdmin(rol) && !esRolProyectorSala(rol) && !esRolBasico(rol);
       matrizLimpia[rol] = {};
       CATALOGO_PERMISOS_APP.forEach(p => {
-        if (!esVersion3 && p.id === 'enviar_programacion' && prevRol[p.id] === undefined && prevRol.programar_sesiones) {
-          const puedeEnviarPrev = Boolean(prevRol.programar_sesiones.editar || prevRol.programar_sesiones.crear);
+        if (
+          !esVersion4 &&
+          esProg &&
+          (p.id === 'maestros' || p.id === 'perfiles_roles' || p.id === 'copias_seguridad')
+        ) {
+          matrizLimpia[rol][p.id] = { ver: false, editar: false, crear: false, borrar: false };
+        } else if (
+          !esVersion4 &&
+          p.id === 'enviar_programacion' &&
+          prevRol[p.id] === undefined &&
+          prevRol.programar_sesiones
+        ) {
+          const puedeEnviarPrev = Boolean(
+            prevRol.programar_sesiones.editar || prevRol.programar_sesiones.crear
+          );
           matrizLimpia[rol][p.id] = {
             ver: puedeEnviarPrev,
             editar: puedeEnviarPrev,
@@ -997,10 +1062,11 @@ export async function asegurarRolesYPermisosIniciales(): Promise<{ roles: string
       });
     });
 
-    if (!esVersion3) {
+    if (!esVersion4) {
       try {
-        await setDoc(matrizRef, {
-          schema_version: 3,
+        await asegurarDocumentoSuperAdminEnFirestore();
+        await fbSetDoc(matrizRef, {
+          schema_version: 4,
           roles: matrizLimpia,
           updated_at: new Date().toISOString()
         });
@@ -1009,7 +1075,7 @@ export async function asegurarRolesYPermisosIniciales(): Promise<{ roles: string
       }
     }
 
-    return { roles: Array.from(rolesSet), matriz: matrizLimpia };
+    return { roles: rolesUnificados, matriz: matrizLimpia };
   } catch (e) {
     console.warn("Error en asegurarRolesYPermisosIniciales:", e);
     const defaultRoles = ['admin', 'programador', 'Básico', 'Proyector Sala'];
@@ -1029,23 +1095,29 @@ export async function cargarMatrizPermisos(forzar = false): Promise<MatrizPermis
   try {
     const matrizRef = doc(db, "maestros", "config_permisos_roles");
     const snap = await getDoc(matrizRef);
-    if (!snap.exists() || snap.data().schema_version !== 3) {
+    if (!snap.exists() || snap.data().schema_version !== 4) {
       const init = await asegurarRolesYPermisosIniciales();
-      setSharedCache(MATRIZ_PERMISOS_CACHE_KEY, init.matriz, forzar);
+      setSharedCache(MATRIZ_PERMISOS_CACHE_KEY, init.matriz, false);
       return init.matriz;
     }
     const rolesRaw = snap.data().roles || {};
     const rolesNormalizados: MatrizPermisos = {};
-    const todosLosRoles = new Set(['admin', 'programador', 'Básico', 'Proyector Sala', ...Object.keys(rolesRaw)]);
+    const todosLosRoles = unificarListaNombresRol([
+      Object.keys(rolesRaw),
+      ['admin', 'programador', 'Básico', 'Proyector Sala']
+    ]);
     for (const rol of todosLosRoles) {
       const mapaRol = buscarEntradaRolEnObjeto(rolesRaw, rol);
       const defaultsRol = PermisosPorDefectoParaRol(rol);
       rolesNormalizados[rol] = {};
       CATALOGO_PERMISOS_APP.forEach(p => {
-        rolesNormalizados[rol][p.id] = normalizarPermisosAccion(mapaRol ? mapaRol[p.id] : undefined, defaultsRol[p.id]);
+        rolesNormalizados[rol][p.id] = normalizarPermisosAccion(
+          mapaRol ? mapaRol[p.id] : undefined,
+          defaultsRol[p.id]
+        );
       });
     }
-    setSharedCache(MATRIZ_PERMISOS_CACHE_KEY, rolesNormalizados, forzar);
+    setSharedCache(MATRIZ_PERMISOS_CACHE_KEY, rolesNormalizados, false);
     return rolesNormalizados;
   } catch (e) {
     const init = await asegurarRolesYPermisosIniciales();
@@ -1054,9 +1126,10 @@ export async function cargarMatrizPermisos(forzar = false): Promise<MatrizPermis
 }
 
 export async function guardarMatrizPermisos(nuevaMatriz: MatrizPermisos): Promise<void> {
+  await asegurarDocumentoSuperAdminEnFirestore();
   const matrizRef = doc(db, "maestros", "config_permisos_roles");
-  await setDoc(matrizRef, {
-    schema_version: 3,
+  await fbSetDoc(matrizRef, {
+    schema_version: 4,
     roles: nuevaMatriz,
     updated_at: new Date().toISOString()
   });
@@ -1108,17 +1181,7 @@ export async function guardarUsuarioAppEnFirestore(
   const localPrev = leerCacheLocalUsuariosConfig();
 
   // Si el usuario autenticado es SuperAdmin, asegurar antes que su propio documento en usuarios_app tenga rol: 'admin' para que las reglas de Firestore autoricen la escritura
-  if (esCorreoSuperAdmin(auth.currentUser?.email)) {
-    try {
-      const superRef = doc(db, 'usuarios_app', SUPERADMIN_EMAIL);
-      const superSnap = await getDoc(superRef);
-      if (superSnap.exists() && superSnap.data()?.rol !== 'admin') {
-        await fbSetDoc(superRef, { rol: 'admin' }, { merge: true });
-      }
-    } catch {
-      // ignore
-    }
-  }
+  await asegurarDocumentoSuperAdminEnFirestore();
 
   let targetDocId = cleanKey;
   let prevUserDocData: Record<string, any> | null = null;
@@ -1185,18 +1248,8 @@ export async function guardarUsuarioAppEnFirestore(
 
 export async function asegurarUsuariosEspecialesApp(): Promise<void> {
   try {
-    // 1. Si es SuperAdmin, garantizar que su documento en usuarios_app tenga rol 'admin' en Firestore para cumplir las reglas de seguridad
-    if (esCorreoSuperAdmin(auth.currentUser?.email)) {
-      try {
-        const superRef = doc(db, 'usuarios_app', SUPERADMIN_EMAIL);
-        const superSnap = await getDoc(superRef);
-        if (superSnap.exists() && superSnap.data()?.rol !== 'admin') {
-          await fbSetDoc(superRef, { rol: 'admin' }, { merge: true });
-        }
-      } catch {
-        // Silencioso
-      }
-    }
+    // 1. Si es SuperAdmin, garantizar que su documento en usuarios_app exista y tenga rol 'admin' en Firestore para cumplir las reglas de seguridad
+    await asegurarDocumentoSuperAdminEnFirestore();
 
     const actuales = await obtenerMapaUsuariosConfigurados();
     let huboCambios = false;
