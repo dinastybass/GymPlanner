@@ -8,7 +8,6 @@ import { LoginView } from './views/LoginView';
 import { PlanificacionView } from './views/PlanificacionView';
 import { esRolProyectorSala } from './services/maestrosService';
 import { precargarDatosOfflineEnSegundoPlano } from './services/offlineSyncService';
-import { asegurarBackupDiarioAutomaticoEnDrive } from './services/backupService';
 
 // Carga diferida (lazy loading) para las pestañas y vistas secundarias
 const ProgramarSesionView = lazy(() =>
@@ -180,13 +179,9 @@ const AppContent: React.FC = () => {
 
   useEffect(() => {
     if (!user || isProyector) return;
-    // Precargar datos en caché local IndexedDB para uso sin WiFi
+    // Precargar datos en caché local IndexedDB para uso sin WiFi (con enfriamiento para no repetir en cada recarga)
     precargarDatosOfflineEnSegundoPlano();
-    // Verificar/ejecutar backup diario automático a Google Drive en segundo plano si tiene permiso
-    if (hasPermission('copias_seguridad', 'crear')) {
-      asegurarBackupDiarioAutomaticoEnDrive();
-    }
-  }, [user, isProyector, hasPermission]);
+  }, [user?.uid, isProyector]);
 
   useEffect(() => {
     if (!user || loading) return;

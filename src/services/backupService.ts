@@ -4,8 +4,10 @@ import {
   doc,
   getDoc,
   getDocs,
+  query,
   setDoc,
   Timestamp,
+  where,
   writeBatch,
 } from 'firebase/firestore';
 import { app, db, isProduction } from '../firebase';
@@ -46,7 +48,7 @@ export interface VersionBackupItem {
   createdAt: string;
   fechaFormateada: string;
   tipo: 'manual' | 'automatica';
-  origen?: 'gdrive' | 'firestore';
+  origen?: 'gdrive' | 'firestore' | 'archivo';
   chunkCount: number;
   totalDocuments: number;
 }
@@ -61,8 +63,25 @@ export interface GoogleDriveBackupConfig {
 
 const BACKUP_INDEX_DOC_ID = 'backup_index_v1';
 const GDRIVE_CONFIG_DOC_ID = 'config_gdrive_backup';
-const CHUNK_CHAR_SIZE = 350000; // ~350 KB por fragmento (límite Firestore: 1 MB)
 const MAX_STORED_VERSIONS = 30;
+const MAESTROS_CONFIG_DOCS_TO_BACKUP = [
+  'config_permisos_roles',
+  'config_modulos_app',
+  'config_usuarios_app',
+] as const;
+
+function descargarArchivoJsonLocal(fileName: string, jsonStr: string): void {
+  if (typeof document === 'undefined' || typeof Blob === 'undefined') return;
+  const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
 export function extraerIdCarpetaDrive(rawInput: string): string {
   const limpio = (rawInput || '').trim();
@@ -458,19 +477,35 @@ export async function generarBackupCompletoJSON(
 
   for (const colName of BACKUP_COLLECTIONS) {
     onProgress?.('Recopilando datos actuales...');
-    const snap = await getDocs(collection(db, colName));
     const colDocs: Record<string, Record<string, any>> = {};
 
-    snap.forEach((docSnap) => {
-      // No incluir los propios documentos internos de almacenamiento de copias o credenciales Drive dentro de maestros
-      if (
-        colName === 'maestros' &&
-        (docSnap.id.startsWith('backup_') || docSnap.id === GDRIVE_CONFIG_DOC_ID)
-      ) {
-        return;
-      }
-      colDocs[docSnap.id] = serializeFirestoreValue(docSnap.data());
-    });
+    if (colName === 'maestros') {
+      // Consultar solo documentos de catálogos reales (tienen campo 'seccion') + docs de config ligeros,
+      // evitando leer fragmentos históricos backup_chunk_* que disparan la cuota de lecturas.
+      const maestrosSnap = await getDocs(
+        query(collection(db, 'maestros'), where('seccion', '>', ''))
+      );
+      maestrosSnap.forEach((docSnap) => {
+        if (docSnap.id.startsWith('backup_') || docSnap.id === GDRIVE_CONFIG_DOC_ID) {
+          return;
+        }
+        colDocs[docSnap.id] = serializeFirestoreValue(docSnap.data());
+      });
+
+      const configSnaps = await Promise.all(
+        MAESTROS_CONFIG_DOCS_TO_BACKUP.map((cfgId) => getDoc(doc(db, 'maestros', cfgId)))
+      );
+      configSnaps.forEach((cfgSnap) => {
+        if (cfgSnap.exists()) {
+          colDocs[cfgSnap.id] = serializeFirestoreValue(cfgSnap.data());
+        }
+      });
+    } else {
+      const snap = await getDocs(collection(db, colName));
+      snap.forEach((docSnap) => {
+        colDocs[docSnap.id] = serializeFirestoreValue(docSnap.data());
+      });
+    }
 
     const docCount = Object.keys(colDocs).length;
     collectionsData[colName] = colDocs;
@@ -511,10 +546,7 @@ export async function asegurarBackupDiarioAutomaticoEnDrive(): Promise<void> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return;
 
   const now = new Date();
-  const yyyy = now.getFullYear();
-  const mm = String(now.getMonth() + 1).padStart(2, '0');
-  const dd = String(now.getDate()).padStart(2, '0');
-  const todayStr = `${yyyy}-${mm}-${dd}`;
+  const todayStr = now.toISOString().slice(0, 10);
   const envSlug = isProduction ? 'prod' : 'dev';
   const expectedFileName = `backup-gymplanner-${envSlug}-${todayStr}.json`;
 
@@ -529,6 +561,27 @@ export async function asegurarBackupDiarioAutomaticoEnDrive(): Promise<void> {
 
   autoBackupInFlight = true;
   try {
+    // Comprobar primero el documento compartido en Firestore (1 única lectura) antes de tocar Drive o leer colecciones
+    try {
+      const statusSnap = await getDoc(doc(db, 'maestros', AUTO_BACKUP_STATUS_DOC_ID));
+      if (statusSnap.exists()) {
+        const statusData = statusSnap.data() || {};
+        if (
+          statusData.lastBackupDate === todayStr ||
+          statusData.lastAttemptDate === todayStr
+        ) {
+          try {
+            localStorage.setItem(`${LOCAL_LAST_AUTO_BACKUP_KEY}_${envSlug}`, todayStr);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+      }
+    } catch {
+      // continuar si falla lectura puntual de estado
+    }
+
     const driveCfg = await cargarConfigGoogleDrive();
     if (!driveCfg || !driveCfg.folderId || !driveCfg.clientId || !driveCfg.refreshToken) {
       return;
@@ -545,10 +598,34 @@ export async function asegurarBackupDiarioAutomaticoEnDrive(): Promise<void> {
     if (existeHoyEnDrive) {
       try {
         localStorage.setItem(`${LOCAL_LAST_AUTO_BACKUP_KEY}_${envSlug}`, todayStr);
+        await setDoc(
+          doc(db, 'maestros', AUTO_BACKUP_STATUS_DOC_ID),
+          {
+            lastBackupDate: todayStr,
+            lastAttemptDate: todayStr,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
       } catch {
         // ignore
       }
       return;
+    }
+
+    // Marcar intento diario ANTES de leer colecciones para evitar reintentos en bucle si Drive falla
+    try {
+      localStorage.setItem(`${LOCAL_LAST_AUTO_BACKUP_KEY}_${envSlug}`, todayStr);
+      await setDoc(
+        doc(db, 'maestros', AUTO_BACKUP_STATUS_DOC_ID),
+        {
+          lastAttemptDate: todayStr,
+          lastAttemptAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+    } catch {
+      // ignore
     }
 
     // Generar y subir la copia diaria automáticamente
@@ -558,13 +635,17 @@ export async function asegurarBackupDiarioAutomaticoEnDrive(): Promise<void> {
     if (uploaded) {
       await limpiarBackupsAntiguosEnGoogleDrive(driveCfg, MAX_STORED_VERSIONS);
       try {
-        localStorage.setItem(`${LOCAL_LAST_AUTO_BACKUP_KEY}_${envSlug}`, todayStr);
-        await setDoc(doc(db, 'maestros', AUTO_BACKUP_STATUS_DOC_ID), {
-          lastBackupDate: todayStr,
-          fileName: uploaded.name || expectedFileName,
-          driveFileId: uploaded.id,
-          updatedAt: new Date().toISOString(),
-        });
+        await setDoc(
+          doc(db, 'maestros', AUTO_BACKUP_STATUS_DOC_ID),
+          {
+            lastBackupDate: todayStr,
+            lastAttemptDate: todayStr,
+            fileName: uploaded.name || expectedFileName,
+            driveFileId: uploaded.id,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
       } catch {
         // ignore
       }
@@ -577,12 +658,10 @@ export async function asegurarBackupDiarioAutomaticoEnDrive(): Promise<void> {
 }
 
 /**
- * Lists all available backup versions from Google Drive (and local Firestore fallback) sorted newest to oldest
+ * Lists all available backup versions from Google Drive (and legacy Firestore index if any) sorted newest to oldest.
+ * Never triggers a full-database backup export.
  */
 export async function listarVersionesBackup(): Promise<VersionBackupItem[]> {
-  // Asegurar que la copia diaria de hoy exista antes de listar
-  await asegurarBackupDiarioAutomaticoEnDrive();
-
   const versionesDrive: VersionBackupItem[] = [];
   const driveFilesIds = new Set<string>();
 
@@ -637,7 +716,8 @@ export async function listarVersionesBackup(): Promise<VersionBackupItem[]> {
 }
 
 /**
- * Creates a new manual backup version, uploads it to Google Drive if configured, and stores it in version history
+ * Creates a new manual backup version, uploads it to Google Drive (or downloads JSON locally if Drive is unavailable),
+ * and cleans up any legacy backup_chunk_* documents from maestros so they stop consuming Firestore reads.
  */
 export async function generarCopiaManual(
   onProgress?: (msg: string) => void
@@ -661,73 +741,54 @@ export async function generarCopiaManual(
     try {
       uploadedDriveFile = await subirArchivoBackupAGoogleDrive(driveCfg, fileName, jsonStr);
     } catch (e) {
-      console.warn('No se pudo subir a Google Drive, guardando copia en base de datos:', e);
+      console.warn('No se pudo subir a Google Drive, descargando copia local en JSON:', e);
     }
   }
 
-  onProgress?.('Guardando registro de copia de seguridad...');
-  const compactJsonStr = JSON.stringify(backupData);
-  const chunks: string[] = [];
-  for (let i = 0; i < compactJsonStr.length; i += CHUNK_CHAR_SIZE) {
-    chunks.push(compactJsonStr.slice(i, i + CHUNK_CHAR_SIZE));
-  }
-  if (chunks.length === 0) {
-    chunks.push('{}');
-  }
-
-  const backupId = `bkp_${Date.now()}`;
-
-  for (let idx = 0; idx < chunks.length; idx++) {
-    await setDoc(doc(db, 'maestros', `backup_chunk_${backupId}_${idx}`), {
-      backupId,
-      chunkIndex: idx,
-      data: chunks[idx],
-      createdAt: nowIso,
-    });
+  if (!uploadedDriveFile) {
+    onProgress?.('Descargando copia de seguridad en tu dispositivo...');
+    descargarArchivoJsonLocal(fileName, jsonStr);
+  } else {
+    // Limpiar fragmentos antiguos de backups almacenados en 'maestros' para liberar lecturas
+    try {
+      const snapIndex = await getDoc(doc(db, 'maestros', BACKUP_INDEX_DOC_ID));
+      if (snapIndex.exists()) {
+        const versionesPrevias: VersionBackupItem[] = Array.isArray(snapIndex.data()?.versiones)
+          ? snapIndex.data()!.versiones
+          : [];
+        for (const oldVer of versionesPrevias) {
+          for (let i = 0; i < (oldVer.chunkCount || 1); i++) {
+            try {
+              await deleteDoc(doc(db, 'maestros', `backup_chunk_${oldVer.id}_${i}`));
+            } catch {
+              // ignore
+            }
+          }
+        }
+        if (versionesPrevias.length > 0) {
+          await setDoc(doc(db, 'maestros', BACKUP_INDEX_DOC_ID), {
+            updatedAt: nowIso,
+            versiones: [],
+          });
+        }
+      }
+    } catch {
+      // ignore legacy cleanup errors
+    }
   }
 
   const fechaTexto = formatearFechaBackup(nowIso);
   const nuevaVersion: VersionBackupItem = {
-    id: uploadedDriveFile ? `gdrive:${uploadedDriveFile.id}` : backupId,
+    id: uploadedDriveFile ? `gdrive:${uploadedDriveFile.id}` : `local_${Date.now()}`,
     driveFileId: uploadedDriveFile?.id,
     fileName,
     createdAt: nowIso,
     fechaFormateada: fechaTexto,
     tipo: 'manual',
-    origen: uploadedDriveFile ? 'gdrive' : 'firestore',
-    chunkCount: chunks.length,
+    origen: uploadedDriveFile ? 'gdrive' : 'archivo',
+    chunkCount: 0,
     totalDocuments: backupData.metadata.totalDocuments,
   };
-
-  // Actualizar índice local en Firestore
-  const snapIndex = await getDoc(doc(db, 'maestros', BACKUP_INDEX_DOC_ID));
-  const versionesPrevias: VersionBackupItem[] = snapIndex.exists() && Array.isArray(snapIndex.data()?.versiones)
-    ? snapIndex.data()!.versiones
-    : [];
-
-  const versionLocalEntry: VersionBackupItem = {
-    ...nuevaVersion,
-    id: backupId,
-  };
-
-  const todasLasVersiones = [versionLocalEntry, ...versionesPrevias];
-  const versionesAConservar = todasLasVersiones.slice(0, MAX_STORED_VERSIONS);
-  const versionesAEliminar = todasLasVersiones.slice(MAX_STORED_VERSIONS);
-
-  for (const oldVer of versionesAEliminar) {
-    for (let i = 0; i < (oldVer.chunkCount || 1); i++) {
-      try {
-        await deleteDoc(doc(db, 'maestros', `backup_chunk_${oldVer.id}_${i}`));
-      } catch {
-        // ignore
-      }
-    }
-  }
-
-  await setDoc(doc(db, 'maestros', BACKUP_INDEX_DOC_ID), {
-    updatedAt: nowIso,
-    versiones: versionesAConservar,
-  });
 
   return nuevaVersion;
 }
@@ -790,7 +851,10 @@ export async function restaurarVersionPorId(
     if (!colDocs || typeof colDocs !== 'object') continue;
 
     // Sincronizar colección: eliminar documentos que no existían en la copia (salvo los docs de backups y config Drive en maestros)
-    const currentSnap = await getDocs(collection(db, colName));
+    const currentSnap =
+      colName === 'maestros'
+        ? await getDocs(query(collection(db, colName), where('seccion', '>', '')))
+        : await getDocs(collection(db, colName));
     const idsEnBackup = new Set(Object.keys(colDocs));
     const docsABorrar: string[] = [];
 

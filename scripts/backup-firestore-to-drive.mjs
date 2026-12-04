@@ -142,7 +142,58 @@ function parseFirestoreDocument(doc) {
   return parsed;
 }
 
+async function exportMaestrosCollection(projectId, accessToken) {
+  const documentsMap = {};
+  const runQueryUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents:runQuery`;
+  const res = await fetch(runQueryUrl, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      structuredQuery: {
+        from: [{ collectionId: 'maestros' }],
+        where: {
+          fieldFilter: {
+            field: { fieldPath: 'seccion' },
+            op: 'GREATER_THAN',
+            value: { stringValue: '' },
+          },
+        },
+      },
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Error exportando "maestros" (${res.status}): ${await res.text()}`);
+  }
+  const rows = await res.json();
+  for (const row of rows || []) {
+    if (!row.document) continue;
+    const segments = row.document.name.split('/');
+    const docId = segments[segments.length - 1];
+    if (docId.startsWith('backup_') || docId === 'config_gdrive_backup') continue;
+    documentsMap[docId] = parseFirestoreDocument(row.document);
+  }
+
+  const configDocs = ['config_permisos_roles', 'config_modulos_app', 'config_usuarios_app'];
+  for (const cfgId of configDocs) {
+    const cfgRes = await fetch(
+      `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/maestros/${cfgId}`,
+      { headers: { Authorization: `Bearer ${accessToken}` } }
+    );
+    if (cfgRes.ok) {
+      const cfgDoc = await cfgRes.json();
+      documentsMap[cfgId] = parseFirestoreDocument(cfgDoc);
+    }
+  }
+  return documentsMap;
+}
+
 async function exportCollection(projectId, accessToken, collectionName) {
+  if (collectionName === 'maestros') {
+    return await exportMaestrosCollection(projectId, accessToken);
+  }
   const documentsMap = {};
   let pageToken = '';
   do {
@@ -307,8 +358,7 @@ async function main() {
     console.log(`☁️ Subido a Google Drive con éxito: ${uploaded.name} (ID: ${uploaded.id})`);
     await cleanupOldBackupsInDrive(driveToken, folderId, RETENTION_DAYS);
 
-    // Guardar/sincronizar la configuración de conexión en Firestore (maestros/config_gdrive_backup)
-    // para que la web nunca vuelva a pedir los datos aunque se cambie de navegador o sesión
+    // Guardar/sincronizar la configuración de conexión y estado del último backup en Firestore
     try {
       const cleanFolderId = extractDriveFolderId(folderId);
       const cfgUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/maestros/config_gdrive_backup`;
@@ -328,8 +378,27 @@ async function main() {
           },
         }),
       });
+
+      const statusUrl = `https://firestore.googleapis.com/v1/projects/${projectId}/databases/(default)/documents/maestros/backup_auto_status_v1`;
+      await fetch(statusUrl, {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${firestoreToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          fields: {
+            lastBackupDate: { stringValue: todayStr },
+            lastAttemptDate: { stringValue: todayStr },
+            fileName: { stringValue: uploaded.name || fileName },
+            driveFileId: { stringValue: uploaded.id || '' },
+            source: { stringValue: 'github-actions' },
+            updatedAt: { stringValue: new Date().toISOString() },
+          },
+        }),
+      });
     } catch (syncErr) {
-      console.warn('⚠️ Aviso al sincronizar config_gdrive_backup en Firestore:', syncErr.message);
+      console.warn('⚠️ Aviso al sincronizar config/estado en Firestore:', syncErr.message);
     }
   }
 }
