@@ -5,6 +5,8 @@ import {
   getDoc,
   doc,
   deleteField,
+  query,
+  where,
   setDoc as fbSetDoc,
   deleteDoc as fbDeleteDoc,
 } from 'firebase/firestore';
@@ -299,7 +301,9 @@ export async function cargarTodosLosMaestros(forzar = false): Promise<Record<str
   const mapa: Record<string, Record<string, { id: string; valor: string; orden: number }[]>> = {};
 
   try {
-    const snap = await getDocs(collection(db, "maestros"));
+    const snap = await getDocs(
+      query(collection(db, "maestros"), where("seccion", ">", ""))
+    );
 
     snap.forEach(docSnap => {
       if (docSnap.id.startsWith('config_') || docSnap.id.startsWith('backup_')) return;

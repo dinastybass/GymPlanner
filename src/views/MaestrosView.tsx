@@ -125,6 +125,7 @@ export const MaestrosView: React.FC = () => {
 
   // Backups & Restore state
   const [versionesBackup, setVersionesBackup] = useState<VersionBackupItem[]>([]);
+  const [backupsCargados, setBackupsCargados] = useState(false);
   const [versionSeleccionadaId, setVersionSeleccionadaId] = useState<string>('');
   const [generandoCopia, setGenerandoCopia] = useState(false);
   const [restaurandoCopia, setRestaurandoCopia] = useState(false);
@@ -210,26 +211,15 @@ export const MaestrosView: React.FC = () => {
       }
     }
     try {
-      const [maestros, matriz, users, listaBackups, cfgDrive] = await Promise.all([
+      const [maestros, matriz, users] = await Promise.all([
         cargarTodosLosMaestros(true),
         cargarMatrizPermisos(true),
-        cargarUsuariosAutenticacion(),
-        listarVersionesBackup(),
-        cargarConfigGoogleDrive()
+        cargarUsuariosAutenticacion()
       ]);
       setMapaMaestros(maestros);
       matrizPermisosRef.current = matriz;
       setMatrizPermisosGlobal(matriz);
       setUsuariosAuthGlobal(users);
-      if (cfgDrive) {
-        setDriveConfig(cfgDrive);
-      }
-      setVersionesBackup(listaBackups);
-      setVersionSeleccionadaId(prev =>
-        prev && listaBackups.some(v => v.id === prev)
-          ? prev
-          : listaBackups[0]?.id || ''
-      );
     } catch (e) {
       console.warn('Aviso al recargar maestros:', e);
     }
@@ -238,6 +228,38 @@ export const MaestrosView: React.FC = () => {
   useEffect(() => {
     recargarTodo();
   }, [recargarTodo]);
+
+  // Cargar lista de copias de seguridad y config de Drive solo al entrar en Copias de Seguridad
+  useEffect(() => {
+    if (currentSection !== 'Copias de Seguridad' || !puedeVerBackups || backupsCargados) {
+      return;
+    }
+    let cancelado = false;
+    setCargandoListaDrive(true);
+    Promise.all([listarVersionesBackup(), cargarConfigGoogleDrive()])
+      .then(([listaBackups, cfgDrive]) => {
+        if (cancelado) return;
+        if (cfgDrive) {
+          setDriveConfig(cfgDrive);
+        }
+        setVersionesBackup(listaBackups);
+        setVersionSeleccionadaId(prev =>
+          prev && listaBackups.some(v => v.id === prev)
+            ? prev
+            : listaBackups[0]?.id || ''
+        );
+        setBackupsCargados(true);
+      })
+      .catch(e => {
+        console.warn('Aviso al cargar copias de seguridad:', e);
+      })
+      .finally(() => {
+        if (!cancelado) setCargandoListaDrive(false);
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [currentSection, puedeVerBackups, backupsCargados]);
 
   useEffect(() => {
     return registerChangeListener(() => {
@@ -865,11 +887,16 @@ export const MaestrosView: React.FC = () => {
     setBackupProgressMsg('Generando copia de seguridad...');
     try {
       const nueva = await generarCopiaManual((msg) => setBackupProgressMsg(msg));
-      const listaActualizada = await listarVersionesBackup();
-      setVersionesBackup(listaActualizada);
-      setVersionSeleccionadaId(nueva.id);
+      if (nueva.origen === 'gdrive') {
+        const listaActualizada = await listarVersionesBackup();
+        setVersionesBackup(listaActualizada);
+        setVersionSeleccionadaId(nueva.id);
+        setBackupsCargados(true);
+        setBackupSuccessMsg(`✓ Copia de seguridad guardada en Google Drive (${nueva.fechaFormateada})`);
+      } else {
+        setBackupSuccessMsg(`✓ Copia de seguridad descargada en tu dispositivo (${nueva.fechaFormateada})`);
+      }
       setBackupProgressMsg('');
-      setBackupSuccessMsg(`✓ Copia de seguridad guardada correctamente (${nueva.fechaFormateada})`);
     } catch (e: any) {
       console.error('Error generando copia manual:', e);
       alert('No se pudo generar la copia de seguridad. Inténtalo de nuevo.');
@@ -923,6 +950,7 @@ export const MaestrosView: React.FC = () => {
     try {
       const lista = await listarVersionesBackup();
       setVersionesBackup(lista);
+      setBackupsCargados(true);
       setVersionSeleccionadaId(prev =>
         prev && lista.some(v => v.id === prev) ? prev : lista[0]?.id || ''
       );
@@ -1068,7 +1096,9 @@ export const MaestrosView: React.FC = () => {
                     >
                       <span>{clv}</span>
                       {!esItemPermisos && (
-                        <span className="key-count">{esItemBackup ? versionesBackup.length : count}</span>
+                        <span className="key-count">
+                          {esItemBackup ? (backupsCargados ? versionesBackup.length : '·') : count}
+                        </span>
                       )}
                     </button>
                   );

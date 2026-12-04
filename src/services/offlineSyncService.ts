@@ -18,7 +18,7 @@ import {
   Firestore,
   Timestamp
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, isProduction } from '../firebase';
 
 export interface PendingOfflineMutation {
   key: string; // `${collection}/${docId}`
@@ -655,13 +655,27 @@ export async function sincronizarCambiosPendientesAhora(): Promise<void> {
   }
 }
 
+const OFFLINE_PRELOAD_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas (IndexedDB ya persiste entre recargas)
+
 /**
  * Precarga silenciosamente en IndexedDB los catálogos y sesiones del trimestre activo
- * cuando hay conexión, para que todas las pantallas funcionen al instante si se corta el WiFi.
+ * cuando hay conexión, con control de frecuencia para no repetir lecturas masivas en cada recarga.
  */
 export async function precargarDatosOfflineEnSegundoPlano(): Promise<void> {
   if (!isBrowserOnline || cacheWarmed) return;
   cacheWarmed = true;
+
+  const envSlug = isProduction ? 'prod' : 'dev';
+  const cooldownKey = `gym_offline_last_warm_ts_v1_${envSlug}`;
+  try {
+    const lastWarmRaw = localStorage.getItem(cooldownKey);
+    const lastWarmTs = lastWarmRaw ? Number(lastWarmRaw) : 0;
+    if (lastWarmTs > 0 && Date.now() - lastWarmTs < OFFLINE_PRELOAD_TTL_MS) {
+      return;
+    }
+  } catch {
+    // ignore storage errors
+  }
 
   try {
     const now = new Date();
@@ -669,7 +683,7 @@ export async function precargarDatosOfflineEnSegundoPlano(): Promise<void> {
     const hasta = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 2, 0, 23, 59, 59));
 
     await Promise.allSettled([
-      getDocs(collection(db, 'maestros')),
+      getDocs(query(collection(db, 'maestros'), where('seccion', '>', ''))),
       getDocs(collection(db, 'clientes')),
       getDocs(collection(db, 'ejercicios')),
       getDocs(collection(db, 'plantillas_sesiones')),
@@ -682,6 +696,12 @@ export async function precargarDatosOfflineEnSegundoPlano(): Promise<void> {
       ),
       getDocs(query(collection(db, 'agenda_sesiones'), where('sin_fecha', '==', true)))
     ]);
+
+    try {
+      localStorage.setItem(cooldownKey, String(Date.now()));
+    } catch {
+      // ignore storage errors
+    }
   } catch {
     // Silencioso en segundo plano
   }
