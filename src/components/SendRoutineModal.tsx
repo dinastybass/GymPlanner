@@ -17,7 +17,8 @@ import {
   parsearFechaFirestore,
   esSesionCompletada,
   esSesionCancelada,
-  ordenarEjerciciosSesionVisualmente
+  ordenarEjerciciosSesionVisualmente,
+  limpiarPesosParaEnvio
 } from '../utils/helpers';
 
 export interface SendRoutineModalProps {
@@ -364,8 +365,7 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
         ? [...prevOrdenados, ...ejerciciosOrigen]
         : ejerciciosOrigen;
 
-    const finalOrdenCustomizado =
-      overwriteMode === 'merge' ? true : Boolean(esOrdenCustomOrigen);
+    const finalOrdenCustomizado = true;
 
     const author = localStorage.getItem('gym_user_name') || 'Usuario';
     const fechaEdicion = new Date();
@@ -448,10 +448,13 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
       }
 
       // Ordenar los ejercicios exactamente en el mismo orden visual que tenían en la sesión de origen
-      const ejerciciosAClonar = ordenarEjerciciosSesionVisualmente(
-        rawClonados,
-        ordenBloques,
-        esOrdenCustomOrigen
+      // y limpiar los pesos seleccionados para que no se arrastren al otro cliente
+      const ejerciciosAClonar = limpiarPesosParaEnvio(
+        ordenarEjerciciosSesionVisualmente(
+          rawClonados,
+          ordenBloques,
+          esOrdenCustomOrigen
+        )
       );
 
       if (mode === 'cliente') {
@@ -473,7 +476,7 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
           await actualizarSlotSmallGroup(
             dataDestino.fecha_hora_inicio,
             ejerciciosAClonar,
-            esOrdenCustomOrigen,
+            true,
             intensidadNorm,
             `Small Group (${targetClientName})`
           );
@@ -487,8 +490,7 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
             overwriteMode === 'merge'
               ? [...prevEjercicios, ...ejerciciosAClonar]
               : ejerciciosAClonar;
-          const finalOrdenCustomizado =
-            overwriteMode === 'merge' ? true : Boolean(esOrdenCustomOrigen);
+          const finalOrdenCustomizado = true;
 
           const author = localStorage.getItem('gym_user_name') || 'Usuario';
           const fechaEdicion = new Date();
@@ -551,7 +553,7 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
         await actualizarSlotSmallGroup(
           currentTargetSgSlot.fechaHoraInicio,
           ejerciciosAClonar,
-          esOrdenCustomOrigen,
+          true,
           intensidadNorm,
           `Small Group (${currentTargetSgSlot.dateLabel})`
         );
@@ -574,7 +576,7 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
           intensidad: plantillaIntensidad,
           Intensidad: plantillaIntensidad,
           ejercicios: ejerciciosAClonar,
-          orden_customizado: Boolean(esOrdenCustomOrigen)
+          orden_customizado: true
         };
 
         await setDoc(doc(db, 'plantillas_sesiones', idPlantilla), newPlantilla);

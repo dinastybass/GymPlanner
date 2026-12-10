@@ -889,7 +889,20 @@ export const EjerciciosView: React.FC<EjerciciosViewProps> = ({ onNavigate }) =>
       {/* Modal Nuevo / Editar Ejercicio */}
       {modalOpen && (
         <div className="modal-overlay" style={{ display: 'flex' }}>
-          <div className="modal-content">
+          <div
+            className="modal-content"
+            onKeyDown={e => {
+              if (
+                e.key === 'Enter' &&
+                !activeDropdown &&
+                (e.target as HTMLElement)?.tagName !== 'TEXTAREA' &&
+                !saving
+              ) {
+                e.preventDefault();
+                guardarEjercicio();
+              }
+            }}
+          >
             <button
               type="button"
               className="modal-close"

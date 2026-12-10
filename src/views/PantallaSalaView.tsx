@@ -10,7 +10,8 @@ import {
 import {
   esSesionCompletada,
   esSesionCancelada,
-  obtenerFechaOperativaEfectiva
+  obtenerFechaOperativaEfectiva,
+  formatearPesoKg
 } from '../utils/helpers';
 
 interface PantallaSalaViewProps {
@@ -317,8 +318,9 @@ export const PantallaSalaView: React.FC<PantallaSalaViewProps> = ({ onBack }) =>
 
     const seriesLimpia = String(ej.Series || '').trim();
     let prescTxt = seriesLimpia === 'S/N' ? '' : seriesLimpia;
-    if (ej.Peso && String(ej.Peso).trim() !== '') {
-      prescTxt += (prescTxt ? ' · ' : '') + `${ej.Peso}`;
+    const pesoFormateado = formatearPesoKg(ej.Peso);
+    if (pesoFormateado) {
+      prescTxt += (prescTxt ? ' · ' : '') + pesoFormateado;
     }
 
     return (

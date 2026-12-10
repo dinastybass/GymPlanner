@@ -15,7 +15,8 @@ import {
   parsearFechaFirestore,
   obtenerFechaOperativaEfectiva,
   getWorkingDaysJsSet,
-  getJsDayFromNombre
+  getJsDayFromNombre,
+  formatearPesoKg
 } from '../utils/helpers';
 import {
   revertirVencimientosAutomaticos,
@@ -514,8 +515,9 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
 
       const seriesLimpia = String(ej.Series || '').trim();
       let repsTxt = seriesLimpia === 'S/N' ? '' : seriesLimpia;
-      if (ej.Peso && String(ej.Peso).trim() !== '') {
-        repsTxt += (repsTxt ? ' · ' : '') + `⚖️ ${ej.Peso}`;
+      const pesoFormateado = formatearPesoKg(ej.Peso);
+      if (pesoFormateado) {
+        repsTxt += (repsTxt ? ' · ' : '') + `⚖️ ${pesoFormateado}`;
       }
       const intEj = normalizarIntensidad(ej.intensidad || ej.Intensidad || 'MED');
       const intBadge = intEj !== 'MED' ? (
@@ -1157,6 +1159,12 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
                 placeholder="Ej: 85.5"
                 value={modalPR.peso}
                 onChange={e => setModalPR(prev => ({ ...prev, peso: e.target.value }))}
+                onKeyDown={e => {
+                  if (e.key === 'Enter' && !modalPR.saving) {
+                    e.preventDefault();
+                    handleConfirmPR();
+                  }
+                }}
                 autoFocus
               />
             </div>

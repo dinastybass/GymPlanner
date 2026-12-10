@@ -13,7 +13,9 @@ import {
   renderIntensityBadge,
   formatIntensityOptionLabel,
   DEFAULT_INTENSIDADES_SESION,
-  coincideBusqueda
+  coincideBusqueda,
+  ordenarEjerciciosSesionVisualmente,
+  formatearPesoKg
 } from '../utils/helpers';
 
 interface EditarPlantillaViewProps {
@@ -471,20 +473,9 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
     await guardarEnFirestore(list, true, 'Reordenar ejercicios de la plantilla');
   };
 
-  const handleTouchStartDrag = (e: React.TouchEvent, renderIdx: number) => {
-    e.stopPropagation();
-    dragIndexRef.current = renderIdx;
-    dragOverIndexRef.current = renderIdx;
-    setDraggingIdx(renderIdx);
-    setDragOverIdx(renderIdx);
-  };
-
-  const handleTouchMoveDrag = (e: React.TouchEvent) => {
+  const actualizarIndiceSobreCoordenadas = (clientX: number, clientY: number) => {
     if (dragIndexRef.current === null) return;
-    e.stopPropagation();
-    const touch = e.touches[0];
-    if (!touch) return;
-    const el = document.elementFromPoint(touch.clientX, touch.clientY);
+    const el = document.elementFromPoint(clientX, clientY);
     const rowEl = el?.closest('[data-render-idx]');
     if (rowEl) {
       const idxAttr = rowEl.getAttribute('data-render-idx');
@@ -498,9 +489,8 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
     }
   };
 
-  const handleTouchEndDrag = (e: React.TouchEvent) => {
+  const finalizarArrastreManual = () => {
     if (dragIndexRef.current === null) return;
-    e.stopPropagation();
     const fromIdx = dragIndexRef.current;
     const toIdx = dragOverIndexRef.current;
     dragIndexRef.current = null;
@@ -510,6 +500,77 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
     if (fromIdx !== null && toIdx !== null && fromIdx !== toIdx) {
       handleDropOnIndex(toIdx, fromIdx);
     }
+  };
+
+  const iniciarArrastreManual = (renderIdx: number) => {
+    dragIndexRef.current = renderIdx;
+    dragOverIndexRef.current = renderIdx;
+    setDraggingIdx(renderIdx);
+    setDragOverIdx(renderIdx);
+
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      if (dragIndexRef.current === null) return;
+      ev.preventDefault();
+      actualizarIndiceSobreCoordenadas(ev.clientX, ev.clientY);
+    };
+
+    const onWindowTouchMove = (ev: TouchEvent) => {
+      if (dragIndexRef.current === null) return;
+      if (ev.cancelable) ev.preventDefault();
+      const t = ev.touches[0];
+      if (t) actualizarIndiceSobreCoordenadas(t.clientX, t.clientY);
+    };
+
+    const limpiarYFinalizar = () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', limpiarYFinalizar);
+      window.removeEventListener('pointercancel', limpiarYFinalizar);
+      window.removeEventListener('touchmove', onWindowTouchMove);
+      window.removeEventListener('touchend', limpiarYFinalizar);
+      window.removeEventListener('touchcancel', limpiarYFinalizar);
+      finalizarArrastreManual();
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: false });
+    window.addEventListener('pointerup', limpiarYFinalizar);
+    window.addEventListener('pointercancel', limpiarYFinalizar);
+    window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
+    window.addEventListener('touchend', limpiarYFinalizar);
+    window.addEventListener('touchcancel', limpiarYFinalizar);
+  };
+
+  const handlePointerDownDrag = (e: React.PointerEvent, renderIdx: number) => {
+    if (!puedeEditarPlantilla) return;
+    e.stopPropagation();
+    e.preventDefault();
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore pointer capture error
+    }
+    iniciarArrastreManual(renderIdx);
+  };
+
+  const handleTouchStartDrag = (e: React.TouchEvent, renderIdx: number) => {
+    if (!puedeEditarPlantilla) return;
+    e.stopPropagation();
+    if (dragIndexRef.current === null) {
+      iniciarArrastreManual(renderIdx);
+    }
+  };
+
+  const handleTouchMoveDrag = (e: React.TouchEvent) => {
+    if (dragIndexRef.current === null) return;
+    e.stopPropagation();
+    const touch = e.touches[0];
+    if (!touch) return;
+    actualizarIndiceSobreCoordenadas(touch.clientX, touch.clientY);
+  };
+
+  const handleTouchEndDrag = (e: React.TouchEvent) => {
+    if (dragIndexRef.current === null) return;
+    e.stopPropagation();
+    finalizarArrastreManual();
   };
 
   const borrarEjercicio = async (e: React.MouseEvent, index: number) => {
@@ -719,7 +780,7 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
       Subgrupo: subgrupoFinal,
       Subgrupo_Series: pautaSubgrupoFinal,
       Series: seriesVal,
-      Peso: formEx.peso.trim(),
+      Peso: formatearPesoKg(formEx.peso),
       intensidad: normalizarIntensidad(formEx.intensidad || 'MED')
     };
 
@@ -742,14 +803,33 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
 
     setModalAddOpen(false);
     const nomCorto = objetoEjercicio.Acrónimo || objetoEjercicio.Nombre_Ejercicio;
+    const esOrdenCustom = Boolean(plantillaActual.orden_customizado);
+    const listaOrdenada = ordenarEjerciciosSesionVisualmente(lista, ordenBloques, esOrdenCustom);
     await guardarEnFirestore(
-      lista,
-      Boolean(plantillaActual.orden_customizado),
+      listaOrdenada,
+      esOrdenCustom,
       eraEdicion
         ? `Editar ejercicio "${nomCorto}" en plantilla`
         : `Añadir ejercicio "${nomCorto}" a plantilla`
     );
   };
+
+  const guardarInfoPlantillaRef = useRef(guardarInfoPlantilla);
+  guardarInfoPlantillaRef.current = guardarInfoPlantilla;
+
+  useEffect(() => {
+    if (!modalEditInfoOpen) return;
+    const handleInfoKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Enter') return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (!savingInfo) {
+        guardarInfoPlantillaRef.current();
+      }
+    };
+    window.addEventListener('keydown', handleInfoKeyDown);
+    return () => window.removeEventListener('keydown', handleInfoKeyDown);
+  }, [modalEditInfoOpen, savingInfo]);
 
   const guardarEjercicioRef = useRef(guardarEjercicio);
   guardarEjercicioRef.current = guardarEjercicio;
@@ -961,8 +1041,9 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
 
               const seriesLimpia = String(ej.Series || '').trim();
               let prescStr = seriesLimpia === 'S/N' ? '' : seriesLimpia;
-              if (ej.Peso && String(ej.Peso).trim() !== '') {
-                prescStr += (prescStr ? ' · ' : '') + `⚖️ ${ej.Peso}`;
+              const pesoFormateado = formatearPesoKg(ej.Peso);
+              if (pesoFormateado) {
+                prescStr += (prescStr ? ' · ' : '') + `⚖️ ${pesoFormateado}`;
               }
 
               const intEj = normalizarIntensidad(ej.intensidad || ej.Intensidad || 'MED');
@@ -1043,6 +1124,7 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
                         className="drag-handle"
                         title="Mantén pulsado y arrastra para reordenar"
                         onClick={e => e.stopPropagation()}
+                        onPointerDown={e => handlePointerDownDrag(e, renderIdx)}
                         onTouchStart={e => handleTouchStartDrag(e, renderIdx)}
                         onTouchMove={handleTouchMoveDrag}
                         onTouchEnd={handleTouchEndDrag}
@@ -1507,10 +1589,10 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
               </div>
 
               <div className="form-group">
-                <label>Peso / Carga orientativa (Opcional)</label>
+                <label>Peso / Carga orientativa en kg (Opcional)</label>
                 <input
                   type="text"
-                  placeholder="Ej: 70% RM, Moderado, 12kg..."
+                  placeholder="Ej: 20, 70% RM, Moderado..."
                   value={formEx.peso}
                   onChange={e => setFormEx(prev => ({ ...prev, peso: e.target.value }))}
                 />

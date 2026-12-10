@@ -475,7 +475,16 @@ export const PlantillasView: React.FC<PlantillasViewProps> = ({ onNavigate }) =>
           style={{ display: 'flex' }}
           onClick={() => !savingNueva && setModalNuevaOpen(false)}
         >
-          <div className="modal-content" onClick={e => e.stopPropagation()}>
+          <div
+            className="modal-content"
+            onClick={e => e.stopPropagation()}
+            onKeyDown={e => {
+              if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA' && !savingNueva) {
+                e.preventDefault();
+                guardarPlantillaModal();
+              }
+            }}
+          >
             <button
               type="button"
               className="modal-close"
