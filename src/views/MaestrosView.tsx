@@ -461,6 +461,59 @@ export const MaestrosView: React.FC = () => {
     }
   };
 
+  const iniciarArrastreFilaManual = (idx: number, startEvent?: React.SyntheticEvent) => {
+    if (!puedeEditarActual()) return;
+    if (startEvent && 'cancelable' in startEvent && startEvent.cancelable) {
+      startEvent.preventDefault();
+    }
+    dragIdxRef.current = idx;
+    let targetIdx = idx;
+
+    const actualizarDesdeCoordenadas = (clientX: number, clientY: number) => {
+      const el = document.elementFromPoint(clientX, clientY);
+      const row = el?.closest('[data-maestro-row-idx]');
+      if (row) {
+        const overIdx = Number(row.getAttribute('data-maestro-row-idx'));
+        if (!isNaN(overIdx)) {
+          targetIdx = overIdx;
+        }
+      }
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (ev.cancelable) ev.preventDefault();
+      actualizarDesdeCoordenadas(ev.clientX, ev.clientY);
+    };
+
+    const onTouchMove = (ev: TouchEvent) => {
+      if (ev.touches.length === 0) return;
+      if (ev.cancelable) ev.preventDefault();
+      const touch = ev.touches[0];
+      actualizarDesdeCoordenadas(touch.clientX, touch.clientY);
+    };
+
+    const finalizar = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', finalizar);
+      window.removeEventListener('pointercancel', finalizar);
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', finalizar);
+      window.removeEventListener('touchcancel', finalizar);
+      if (dragIdxRef.current !== null && targetIdx !== dragIdxRef.current) {
+        handleDropRow(targetIdx);
+      } else {
+        dragIdxRef.current = null;
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove, { passive: false });
+    window.addEventListener('pointerup', finalizar);
+    window.addEventListener('pointercancel', finalizar);
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', finalizar);
+    window.addEventListener('touchcancel', finalizar);
+  };
+
   const solicitarBorrado = async (id: string, valor: string) => {
     if (!puedeEditarActual()) return;
 
@@ -1371,6 +1424,7 @@ export const MaestrosView: React.FC = () => {
                       <tr
                         key={item.id}
                         className="maestros-row"
+                        data-maestro-row-idx={idx}
                         draggable={puedeRenombrarActual}
                         onDragStart={() => {
                           dragIdxRef.current = idx;
@@ -1384,6 +1438,12 @@ export const MaestrosView: React.FC = () => {
                               <span
                                 className="drag-handle"
                                 title="Arrastra para cambiar el orden"
+                                onPointerDown={e => {
+                                  if (e.pointerType === 'touch' || e.pointerType === 'pen') {
+                                    iniciarArrastreFilaManual(idx, e);
+                                  }
+                                }}
+                                onTouchStart={e => iniciarArrastreFilaManual(idx, e)}
                               >
                                 ⋮⋮
                               </span>

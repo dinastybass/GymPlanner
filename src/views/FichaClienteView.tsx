@@ -26,7 +26,8 @@ import {
   esSesionCancelada,
   parsearFechaFirestore,
   obtenerMesPropietarioSemanaUTC,
-  ordenarEjerciciosSesionVisualmente
+  ordenarEjerciciosSesionVisualmente,
+  formatearPesoKg
 } from '../utils/helpers';
 import { confirmarDialogo } from '../utils/confirmDialog';
 import { SendRoutineModal } from '../components/SendRoutineModal';
@@ -1001,8 +1002,9 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
 
       const seriesLimpia = String(ej.Series || '').trim();
       let prescTxt = seriesLimpia === 'S/N' ? '' : seriesLimpia;
-      if (ej.Peso && String(ej.Peso).trim() !== '') {
-        prescTxt += (prescTxt ? ' · ' : '') + `⚖️ ${ej.Peso}`;
+      const pesoFormateado = formatearPesoKg(ej.Peso);
+      if (pesoFormateado) {
+        prescTxt += (prescTxt ? ' · ' : '') + `⚖️ ${pesoFormateado}`;
       }
       const intEj = normalizarIntensidad(ej.intensidad || ej.Intensidad || 'MED');
       const idEj = ej.id_ejercicio || '';
@@ -2255,7 +2257,15 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
       {/* Modal Editar Ficha de Cliente */}
       {modalEditOpen && (
         <div className="modal-overlay" style={{ display: 'flex' }}>
-          <div className="modal-content">
+          <div
+            className="modal-content"
+            onKeyDown={e => {
+              if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA' && !savingEdit) {
+                e.preventDefault();
+                guardarEdicionCliente();
+              }
+            }}
+          >
             <button
               type="button"
               className="modal-close"
@@ -2458,6 +2468,12 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
                     onChange={e =>
                       setModalHistorialPR(prev => ({ ...prev, nuevoPeso: e.target.value }))
                     }
+                    onKeyDown={e => {
+                      if (e.key === 'Enter' && !modalHistorialPR.saving) {
+                        e.preventDefault();
+                        guardarNuevoPRDesdeModal();
+                      }
+                    }}
                   />
                 </div>
                 <button

@@ -658,7 +658,15 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ onNavigate }) => {
       {/* Modal Alta de Cliente */}
       {modalAltaOpen && (
         <div className="modal-overlay" style={{ display: 'flex' }}>
-          <div className="modal-content large">
+          <div
+            className="modal-content large"
+            onKeyDown={e => {
+              if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA' && !savingAlta) {
+                e.preventDefault();
+                guardarNuevoCliente();
+              }
+            }}
+          >
             <button
               type="button"
               className="modal-close"

@@ -318,5 +318,28 @@ export function ordenarEjerciciosSesionVisualmente(
     .map(item => item.ej);
 }
 
+/**
+ * Formatea el campo Peso asegurando que siempre incluya la unidad "kg"
+ * (si el valor no incluye ya "kg").
+ */
+export function formatearPesoKg(pesoRaw: any): string {
+  const str = String(pesoRaw ?? '').trim();
+  if (!str) return '';
+  if (/kg\b/i.test(str)) return str;
+  return `${str} kg`;
+}
 
-
+/**
+ * Elimina el campo Peso / peso de una lista de ejercicios antes de enviarla a otro cliente o sesión.
+ */
+export function limpiarPesosParaEnvio(ejercicios: any[]): any[] {
+  if (!Array.isArray(ejercicios)) return [];
+  return ejercicios.map(ej => {
+    if (!ej || typeof ej !== 'object') return ej;
+    const copia = { ...ej, Peso: '' };
+    if ('peso' in copia) {
+      delete copia.peso;
+    }
+    return copia;
+  });
+}

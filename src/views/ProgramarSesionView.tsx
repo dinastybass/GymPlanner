@@ -22,7 +22,8 @@ import {
   formatIntensityOptionLabel,
   DEFAULT_INTENSIDADES_SESION,
   coincideBusqueda,
-  ordenarEjerciciosSesionVisualmente
+  ordenarEjerciciosSesionVisualmente,
+  formatearPesoKg
 } from '../utils/helpers';
 import { confirmarDialogo } from '../utils/confirmDialog';
 import { SendRoutineModal } from '../components/SendRoutineModal';
@@ -490,20 +491,9 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
     await guardarCambiosEnFirestore(list, true, 'Reordenar ejercicios de la sesión');
   };
 
-  const handleTouchStartDrag = (e: React.TouchEvent, renderIdx: number) => {
-    e.stopPropagation();
-    dragIndexRef.current = renderIdx;
-    dragOverIndexRef.current = renderIdx;
-    setDraggingIdx(renderIdx);
-    setDragOverIdx(renderIdx);
-  };
-
-  const handleTouchMoveDrag = (e: React.TouchEvent) => {
+  const actualizarIndiceSobreCoordenadas = (clientX: number, clientY: number) => {
     if (dragIndexRef.current === null) return;
-    e.stopPropagation();
-    const touch = e.touches[0];
-    if (!touch) return;
-    const el = document.elementFromPoint(touch.clientX, touch.clientY);
+    const el = document.elementFromPoint(clientX, clientY);
     const rowEl = el?.closest('[data-render-idx]');
     if (rowEl) {
       const idxAttr = rowEl.getAttribute('data-render-idx');
@@ -517,9 +507,8 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
     }
   };
 
-  const handleTouchEndDrag = (e: React.TouchEvent) => {
+  const finalizarArrastreManual = () => {
     if (dragIndexRef.current === null) return;
-    e.stopPropagation();
     const fromIdx = dragIndexRef.current;
     const toIdx = dragOverIndexRef.current;
     dragIndexRef.current = null;
@@ -529,6 +518,77 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
     if (fromIdx !== null && toIdx !== null && fromIdx !== toIdx) {
       handleDropOnIndex(toIdx, fromIdx);
     }
+  };
+
+  const iniciarArrastreManual = (renderIdx: number) => {
+    dragIndexRef.current = renderIdx;
+    dragOverIndexRef.current = renderIdx;
+    setDraggingIdx(renderIdx);
+    setDragOverIdx(renderIdx);
+
+    const onWindowPointerMove = (ev: PointerEvent) => {
+      if (dragIndexRef.current === null) return;
+      ev.preventDefault();
+      actualizarIndiceSobreCoordenadas(ev.clientX, ev.clientY);
+    };
+
+    const onWindowTouchMove = (ev: TouchEvent) => {
+      if (dragIndexRef.current === null) return;
+      if (ev.cancelable) ev.preventDefault();
+      const t = ev.touches[0];
+      if (t) actualizarIndiceSobreCoordenadas(t.clientX, t.clientY);
+    };
+
+    const limpiarYFinalizar = () => {
+      window.removeEventListener('pointermove', onWindowPointerMove);
+      window.removeEventListener('pointerup', limpiarYFinalizar);
+      window.removeEventListener('pointercancel', limpiarYFinalizar);
+      window.removeEventListener('touchmove', onWindowTouchMove);
+      window.removeEventListener('touchend', limpiarYFinalizar);
+      window.removeEventListener('touchcancel', limpiarYFinalizar);
+      finalizarArrastreManual();
+    };
+
+    window.addEventListener('pointermove', onWindowPointerMove, { passive: false });
+    window.addEventListener('pointerup', limpiarYFinalizar);
+    window.addEventListener('pointercancel', limpiarYFinalizar);
+    window.addEventListener('touchmove', onWindowTouchMove, { passive: false });
+    window.addEventListener('touchend', limpiarYFinalizar);
+    window.addEventListener('touchcancel', limpiarYFinalizar);
+  };
+
+  const handlePointerDownDrag = (e: React.PointerEvent, renderIdx: number) => {
+    if (!puedeEditarEj) return;
+    e.stopPropagation();
+    e.preventDefault();
+    try {
+      (e.currentTarget as HTMLElement).setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore pointer capture error
+    }
+    iniciarArrastreManual(renderIdx);
+  };
+
+  const handleTouchStartDrag = (e: React.TouchEvent, renderIdx: number) => {
+    if (!puedeEditarEj) return;
+    e.stopPropagation();
+    if (dragIndexRef.current === null) {
+      iniciarArrastreManual(renderIdx);
+    }
+  };
+
+  const handleTouchMoveDrag = (e: React.TouchEvent) => {
+    if (dragIndexRef.current === null) return;
+    e.stopPropagation();
+    const touch = e.touches[0];
+    if (!touch) return;
+    actualizarIndiceSobreCoordenadas(touch.clientX, touch.clientY);
+  };
+
+  const handleTouchEndDrag = (e: React.TouchEvent) => {
+    if (dragIndexRef.current === null) return;
+    e.stopPropagation();
+    finalizarArrastreManual();
   };
 
   const borrarEjercicio = async (e: React.MouseEvent, index: number) => {
@@ -794,7 +854,7 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
       Subgrupo: subgrupoFinal,
       Subgrupo_Series: pautaSubgrupoFinal,
       Series: seriesVal,
-      Peso: formEx.peso.trim(),
+      Peso: formatearPesoKg(formEx.peso),
       intensidad: normalizarIntensidad(formEx.intensidad || 'MED'),
       guardar_progreso: formEx.guardar_progreso
     };
@@ -869,15 +929,21 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
 
     setImporting(true);
     try {
-      const clonados = JSON.parse(JSON.stringify(p.ejercicios));
-      const nuevaLista = [...(sesionActual.ejercicios || []), ...clonados];
-      let ordenCust = Boolean(sesionActual.orden_customizado);
-      if (p.orden_customizado && (!sesionActual.ejercicios || sesionActual.ejercicios.length === 0)) {
-        ordenCust = true;
-      }
+      const clonadosRaw = JSON.parse(JSON.stringify(p.ejercicios));
+      const clonadosOrdenados = ordenarEjerciciosSesionVisualmente(
+        clonadosRaw,
+        ordenBloques,
+        Boolean(p.orden_customizado)
+      );
+      const actualesOrdenados = ordenarEjerciciosSesionVisualmente(
+        sesionActual.ejercicios || [],
+        ordenBloques,
+        Boolean(sesionActual.orden_customizado)
+      );
+      const nuevaLista = [...actualesOrdenados, ...clonadosOrdenados];
       await guardarCambiosEnFirestore(
         nuevaLista,
-        ordenCust,
+        true,
         `Importar plantilla "${p.nombre || 'Plantilla'}"`
       );
       setModalImportarOpen(false);
@@ -887,6 +953,22 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
       setImporting(false);
     }
   };
+
+  const confirmarImportacionRef = useRef(confirmarImportacion);
+  confirmarImportacionRef.current = confirmarImportacion;
+
+  useEffect(() => {
+    if (!modalImportarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Enter' && !importing && selectedPlantillaId) {
+        e.preventDefault();
+        e.stopPropagation();
+        confirmarImportacionRef.current();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [modalImportarOpen, importing, selectedPlantillaId]);
 
   // --- Modal Enviar Rutina Reutilizable ---
   const abrirModalEnviar = () => {
@@ -1211,8 +1293,9 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
 
               const seriesLimpia = String(ej.Series || '').trim();
               let prescStr = seriesLimpia === 'S/N' ? '' : seriesLimpia;
-              if (ej.Peso && String(ej.Peso).trim() !== '') {
-                prescStr += (prescStr ? ' · ' : '') + `⚖️ ${ej.Peso}`;
+              const pesoFormateado = formatearPesoKg(ej.Peso);
+              if (pesoFormateado) {
+                prescStr += (prescStr ? ' · ' : '') + `⚖️ ${pesoFormateado}`;
               }
 
               const intEj = normalizarIntensidad(ej.intensidad || ej.Intensidad || 'MED');
@@ -1293,6 +1376,7 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
                         className="drag-handle"
                         title="Mantén pulsado y arrastra para reordenar"
                         onClick={e => e.stopPropagation()}
+                        onPointerDown={e => handlePointerDownDrag(e, renderIdx)}
                         onTouchStart={e => handleTouchStartDrag(e, renderIdx)}
                         onTouchMove={handleTouchMoveDrag}
                         onTouchEnd={handleTouchEndDrag}
@@ -1831,10 +1915,10 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
               </div>
 
               <div className="form-group">
-                <label>Peso / Carga pautada (Opcional)</label>
+                <label>Peso / Carga pautada en kg (Opcional)</label>
                 <input
                   type="text"
-                  placeholder="Ej: 20kg, 12kg c/u, Banda roja..."
+                  placeholder="Ej: 20, 12 kg c/u, Banda roja..."
                   value={formEx.peso}
                   onChange={e => setFormEx(prev => ({ ...prev, peso: e.target.value }))}
                 />

@@ -313,6 +313,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
   const [sendIntensidad, setSendIntensidad] = useState<string>('MED');
   const [sendClientId, setSendClientId] = useState<string>('');
   const [sendSessionId, setSendSessionId] = useState<string>('');
+  const [sendOrdenCustomizado, setSendOrdenCustomizado] = useState<boolean>(false);
 
   // Modal Colisión de Sesión en el Mismo Día (Machacar ejercicios vs. Cascada hacia delante)
   const [colisionMismoDiaModal, setColisionMismoDiaModal] = useState<{
@@ -711,6 +712,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
     isPending: boolean;
     ejercicios: any[];
     intensidad: string;
+    ordenCustomizado: boolean;
   }> = {};
 
   Object.values(sesionesRaw).forEach(info => {
@@ -725,6 +727,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
     const slotKey = `${dateStrID}-${keyHora}`;
     const ejs = Array.isArray(data.ejercicios) ? data.ejercicios : [];
     const intSlot = data.intensidad_sesion || data.intensidad || data.Intensidad || 'MED';
+    const ordenCustSlot = Boolean(data.orden_customizado);
 
     if (!sgSlotsMap[slotKey]) {
       sgSlotsMap[slotKey] = {
@@ -732,12 +735,14 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
         firstId: info.id,
         isPending: ejs.length === 0,
         ejercicios: ejs,
-        intensidad: intSlot
+        intensidad: intSlot,
+        ordenCustomizado: ordenCustSlot
       };
     } else if (ejs.length > 0) {
       sgSlotsMap[slotKey].isPending = false;
       sgSlotsMap[slotKey].firstId = info.id;
       sgSlotsMap[slotKey].ejercicios = ejs;
+      sgSlotsMap[slotKey].ordenCustomizado = ordenCustSlot;
       if (intSlot) sgSlotsMap[slotKey].intensidad = intSlot;
     }
 
@@ -1771,6 +1776,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
                                                           setSendIntensidad(sgInfo.intensidad || 'MED');
                                                           setSendClientId('');
                                                           setSendSessionId(sgInfo.firstId);
+                                                          setSendOrdenCustomizado(Boolean(sgInfo.ordenCustomizado));
                                                           setSendModalOpen(true);
                                                         }}
                                                       >
@@ -2063,6 +2069,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
                                                       setSendIntensidad(sgInfo.intensidad || 'MED');
                                                       setSendClientId('');
                                                       setSendSessionId(sgInfo.firstId);
+                                                      setSendOrdenCustomizado(Boolean(sgInfo.ordenCustomizado));
                                                       setSendModalOpen(true);
                                                     }}
                                                   >
@@ -2218,6 +2225,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
                   );
                   setSendClientId(activeMenu.idCliente || '');
                   setSendSessionId(activeMenu.idSesion || '');
+                  setSendOrdenCustomizado(Boolean(activeMenu.sFmt.docData?.orden_customizado));
                   setActiveMenu(null);
                   setSendModalOpen(true);
                 }}
@@ -2666,6 +2674,7 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
         defaultTipoSesion={sendTipoSesion}
         defaultClientId={sendClientId}
         excludeSessionId={sendSessionId}
+        ordenCustomizadoOrigen={sendOrdenCustomizado}
         onSuccess={loadAgenda}
       />
 
