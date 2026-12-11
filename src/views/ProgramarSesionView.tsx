@@ -23,6 +23,7 @@ import {
   DEFAULT_INTENSIDADES_SESION,
   coincideBusqueda,
   ordenarEjerciciosSesionVisualmente,
+  ordenarItemsConIndiceVisualmente,
   formatearPesoKg
 } from '../utils/helpers';
 import { confirmarDialogo } from '../utils/confirmDialog';
@@ -452,21 +453,11 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
 
   // --- Drag & Drop Reordering (Desktop & Tablet Touch) ---
   const getOrderedExercises = (): any[] => {
-    const raw: any[] = sesionActual?.ejercicios || [];
-    const items = raw.map((ej, idx) => ({ ej, indexOriginal: idx }));
-    if (!sesionActual?.orden_customizado) {
-      items.sort((a, b) => {
-        const bA = a.ej.Bloque || 'General';
-        const bB = b.ej.Bloque || 'General';
-        const idxA = ordenBloques.indexOf(bA);
-        const idxB = ordenBloques.indexOf(bB);
-        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-        if (idxA !== -1) return -1;
-        if (idxB !== -1) return 1;
-        return bA.localeCompare(bB);
-      });
-    }
-    return items.map(i => i.ej);
+    return ordenarEjerciciosSesionVisualmente(
+      sesionActual?.ejercicios || [],
+      ordenBloques,
+      Boolean(sesionActual?.orden_customizado)
+    );
   };
 
   const handleDragStart = (renderIdx: number) => {
@@ -1034,20 +1025,11 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
 
   // Build ordered exercise items with original index for rendering
   const ejerciciosRaw: any[] = sesionActual.ejercicios || [];
-  let itemsConIndice = ejerciciosRaw.map((ej, idx) => ({ ej, indexOriginal: idx }));
-
-  if (!sesionActual.orden_customizado) {
-    itemsConIndice.sort((a, b) => {
-      const bA = a.ej.Bloque || 'General';
-      const bB = b.ej.Bloque || 'General';
-      const idxA = ordenBloques.indexOf(bA);
-      const idxB = ordenBloques.indexOf(bB);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      return bA.localeCompare(bB);
-    });
-  }
+  const itemsConIndice = ordenarItemsConIndiceVisualmente(
+    ejerciciosRaw,
+    ordenBloques,
+    Boolean(sesionActual.orden_customizado)
+  );
 
   // Filtered exercises in modalAdd
   const filteredCatalog = catalogoEjercicios.filter(ej => {
@@ -2040,7 +2022,7 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
         defaultTipoSesion={sesionActual?.tipo_sesion || 'Individual'}
         defaultClientId={!esSmallGroup && sesionActual?.id_cliente ? sesionActual.id_cliente : undefined}
         excludeSessionId={sessionId}
-        ordenCustomizadoOrigen={Boolean(sesionActual?.orden_customizado)}
+        ordenCustomizadoOrigen={true}
         onSuccess={() => {}}
       />
     </div>

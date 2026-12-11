@@ -289,33 +289,53 @@ export function obtenerSemanasDelMesOperativo(
  * - Si `ordenCustomizado` es false/undefined, ordena por `ordenBloques` manteniendo el orden
  *   relativo de los ejercicios dentro de cada bloque.
  */
+function buscarIndiceBloque(bloque: string, ordenBloques: string[]): number {
+  const exact = ordenBloques.indexOf(bloque);
+  if (exact !== -1) return exact;
+  const norm = normalizarTextoBusqueda(bloque);
+  if (!norm) return -1;
+  return ordenBloques.findIndex(b => normalizarTextoBusqueda(b) === norm);
+}
+
+/**
+ * Ordena elementos `{ ej, indexOriginal }` respetando el orden visual de la sesión:
+ * - Si `ordenCustomizado` es true, mantiene exactamente el orden guardado en el array.
+ * - Si `ordenCustomizado` es false/undefined, ordena por `ordenBloques` manteniendo el orden
+ *   relativo de los ejercicios dentro de cada bloque y sin reordenar alfabéticamente bloques desconocidos.
+ */
+export function ordenarItemsConIndiceVisualmente(
+  ejerciciosRaw: any[],
+  ordenBloques: string[],
+  ordenCustomizado?: boolean
+): { ej: any; indexOriginal: number }[] {
+  if (!Array.isArray(ejerciciosRaw)) return [];
+  const items = ejerciciosRaw.map((ej, idx) => ({ ej, indexOriginal: idx }));
+  if (ordenCustomizado || !Array.isArray(ordenBloques) || ordenBloques.length === 0) {
+    return items;
+  }
+
+  return items.sort((a, b) => {
+    const bA = String(a.ej?.Bloque || 'General').trim();
+    const bB = String(b.ej?.Bloque || 'General').trim();
+    const idxA = buscarIndiceBloque(bA, ordenBloques);
+    const idxB = buscarIndiceBloque(bB, ordenBloques);
+    if (idxA !== -1 && idxB !== -1) {
+      return idxA !== idxB ? idxA - idxB : a.indexOriginal - b.indexOriginal;
+    }
+    if (idxA !== -1) return -1;
+    if (idxB !== -1) return 1;
+    return a.indexOriginal - b.indexOriginal;
+  });
+}
+
 export function ordenarEjerciciosSesionVisualmente(
   ejerciciosRaw: any[],
   ordenBloques: string[],
   ordenCustomizado?: boolean
 ): any[] {
-  if (!Array.isArray(ejerciciosRaw)) return [];
-  const copia = [...ejerciciosRaw];
-  if (ordenCustomizado || !Array.isArray(ordenBloques) || ordenBloques.length === 0) {
-    return copia;
-  }
-
-  return copia
-    .map((ej, idx) => ({ ej, idx }))
-    .sort((a, b) => {
-      const bA = a.ej?.Bloque || 'General';
-      const bB = b.ej?.Bloque || 'General';
-      const idxA = ordenBloques.indexOf(bA);
-      const idxB = ordenBloques.indexOf(bB);
-      if (idxA !== -1 && idxB !== -1) {
-        return idxA !== idxB ? idxA - idxB : a.idx - b.idx;
-      }
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      const cmp = bA.localeCompare(bB);
-      return cmp !== 0 ? cmp : a.idx - b.idx;
-    })
-    .map(item => item.ej);
+  return ordenarItemsConIndiceVisualmente(ejerciciosRaw, ordenBloques, ordenCustomizado).map(
+    item => item.ej
+  );
 }
 
 /**

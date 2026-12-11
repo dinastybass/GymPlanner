@@ -5,6 +5,8 @@ import { setDoc, updateDoc, writeBatch } from '../services/offlineSyncService';
 import { EjercicioSesion } from '../types';
 import { CustomDropdown } from './CustomDropdown';
 import {
+  cargarCatalogoMaestros,
+  extraerListaMaster,
   getValoresMaestro,
   onCatalogoMaestrosChanged
 } from '../services/maestrosService';
@@ -96,12 +98,7 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
   const [plantillaIntensidad, setPlantillaIntensidad] = useState<string>(
     normalizarIntensidad(defaultIntensity)
   );
-  const [ordenBloques, setOrdenBloques] = useState<string[]>([
-    'BLOQUE 1: MOVILIDAD - ACTIVACIÓN',
-    'BLOQUE 2: FUERZA - PRINCIPAL',
-    'BLOQUE 3: COMPENSATORIO - ACCESORIO',
-    'BLOQUE 4: METABÓLICO - ACONDICIONAMIENTO'
-  ]);
+  const [ordenBloques, setOrdenBloques] = useState<string[]>([]);
 
   const [saving, setSaving] = useState(false);
 
@@ -245,8 +242,13 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
       getValoresMaestro('Sesiones', 'Intensidad de la Sesión').then(res => {
         if (res && res.length > 0) setIntensidades(res);
       });
-      getValoresMaestro('Ejercicios', 'Bloque de la sesión en que se recomienda').then(res => {
-        if (res && res.length > 0) setOrdenBloques(res);
+      cargarCatalogoMaestros().then(maestros => {
+        const bloques = extraerListaMaster(maestros, 'Ejercicios', [
+          'Bloques',
+          'Bloque de la sesión en que se recomienda',
+          'Bloque de recomendación'
+        ]);
+        if (bloques.length > 0) setOrdenBloques(bloques);
       });
     };
 
@@ -329,7 +331,8 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
     ejerciciosOrigen: any[],
     esOrdenCustomOrigen: boolean,
     intensidadNorm: string,
-    labelDestino: string
+    labelDestino: string,
+    ordenBloquesEfectivo: string[]
   ) => {
     const qGroup = query(
       collection(db, 'agenda_sesiones'),
@@ -356,7 +359,7 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
 
     const prevOrdenados = ordenarEjerciciosSesionVisualmente(
       prevEjerciciosComunes,
-      ordenBloques,
+      ordenBloquesEfectivo,
       prevOrdenCustomComun
     );
 
@@ -447,12 +450,27 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
         }
       }
 
+      let ordenBloquesEfectivo = ordenBloques;
+      if (ordenBloquesEfectivo.length === 0) {
+        try {
+          const maestros = await cargarCatalogoMaestros();
+          const bloques = extraerListaMaster(maestros, 'Ejercicios', [
+            'Bloques',
+            'Bloque de la sesión en que se recomienda',
+            'Bloque de recomendación'
+          ]);
+          if (bloques.length > 0) ordenBloquesEfectivo = bloques;
+        } catch {
+          // fallback: preservar orden recibido
+        }
+      }
+
       // Ordenar los ejercicios exactamente en el mismo orden visual que tenían en la sesión de origen
       // y limpiar los pesos seleccionados para que no se arrastren al otro cliente
       const ejerciciosAClonar = limpiarPesosParaEnvio(
         ordenarEjerciciosSesionVisualmente(
           rawClonados,
-          ordenBloques,
+          ordenBloquesEfectivo,
           esOrdenCustomOrigen
         )
       );
@@ -478,12 +496,13 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
             ejerciciosAClonar,
             true,
             intensidadNorm,
-            `Small Group (${targetClientName})`
+            `Small Group (${targetClientName})`,
+            ordenBloquesEfectivo
           );
         } else {
           const prevEjercicios = ordenarEjerciciosSesionVisualmente(
             dataDestino.ejercicios || [],
-            ordenBloques,
+            ordenBloquesEfectivo,
             Boolean(dataDestino.orden_customizado)
           );
           const finalEjercicios =
@@ -555,7 +574,8 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
           ejerciciosAClonar,
           true,
           intensidadNorm,
-          `Small Group (${currentTargetSgSlot.dateLabel})`
+          `Small Group (${currentTargetSgSlot.dateLabel})`,
+          ordenBloquesEfectivo
         );
 
         onClose();
