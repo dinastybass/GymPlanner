@@ -15,6 +15,7 @@ import {
   DEFAULT_INTENSIDADES_SESION,
   coincideBusqueda,
   ordenarEjerciciosSesionVisualmente,
+  ordenarItemsConIndiceVisualmente,
   formatearPesoKg
 } from '../utils/helpers';
 
@@ -434,21 +435,11 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
   };
 
   const getOrderedExercises = (): any[] => {
-    const raw: any[] = plantillaActual?.ejercicios || [];
-    const items = raw.map((ej, idx) => ({ ej, indexOriginal: idx }));
-    if (!plantillaActual?.orden_customizado) {
-      items.sort((a, b) => {
-        const bA = a.ej.Bloque || 'General';
-        const bB = b.ej.Bloque || 'General';
-        const idxA = ordenBloques.indexOf(bA);
-        const idxB = ordenBloques.indexOf(bB);
-        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-        if (idxA !== -1) return -1;
-        if (idxB !== -1) return 1;
-        return bA.localeCompare(bB);
-      });
-    }
-    return items.map(i => i.ej);
+    return ordenarEjerciciosSesionVisualmente(
+      plantillaActual?.ejercicios || [],
+      ordenBloques,
+      Boolean(plantillaActual?.orden_customizado)
+    );
   };
 
   const handleDragStart = (renderIdx: number) => {
@@ -871,20 +862,11 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
   );
 
   const ejerciciosRaw: any[] = plantillaActual.ejercicios || [];
-  const itemsConIndice = ejerciciosRaw.map((ej, idx) => ({ ej, indexOriginal: idx }));
-
-  if (!plantillaActual.orden_customizado) {
-    itemsConIndice.sort((a, b) => {
-      const bA = a.ej.Bloque || 'General';
-      const bB = b.ej.Bloque || 'General';
-      const idxA = ordenBloques.indexOf(bA);
-      const idxB = ordenBloques.indexOf(bB);
-      if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-      if (idxA !== -1) return -1;
-      if (idxB !== -1) return 1;
-      return bA.localeCompare(bB);
-    });
-  }
+  const itemsConIndice = ordenarItemsConIndiceVisualmente(
+    ejerciciosRaw,
+    ordenBloques,
+    Boolean(plantillaActual.orden_customizado)
+  );
 
   const filteredCatalog = catalogoEjercicios.filter(ej => {
     const matchText =

@@ -387,9 +387,7 @@ export async function cargarTodosLosMaestros(forzar = false): Promise<Record<str
 
 export async function getValoresMaestro(seccion: string, clave: string): Promise<string[]> {
   const mapa = await cargarTodosLosMaestros();
-  return (mapa[seccion] && mapa[seccion][clave])
-    ? mapa[seccion][clave].map(item => item.valor)
-    : [];
+  return extraerListaMaster(mapa, seccion, [clave]);
 }
 
 export async function getMesesMargenReprogramacion(): Promise<number> {

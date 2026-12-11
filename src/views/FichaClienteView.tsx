@@ -743,7 +743,7 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
       ejercicios: ejerciciosOrdenados,
       intensity: intNorm || 'MED',
       tipoSesion: sesion.tipo_sesion || 'Individual',
-      ordenCustomizado: esOrdenCustom
+      ordenCustomizado: true
     });
   };
 
@@ -964,19 +964,11 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
     const tieneEjercicios = Array.isArray(s.ejercicios) && s.ejercicios.length > 0;
     if (!tieneEjercicios) return null;
 
-    let listaEj = [...s.ejercicios];
-    if (!s.orden_customizado) {
-      listaEj.sort((a, b) => {
-        const bA = a.Bloque || 'General';
-        const bB = b.Bloque || 'General';
-        const idxA = ordenBloques.indexOf(bA);
-        const idxB = ordenBloques.indexOf(bB);
-        if (idxA !== -1 && idxB !== -1) return idxA - idxB;
-        if (idxA !== -1) return -1;
-        if (idxB !== -1) return 1;
-        return bA.localeCompare(bB);
-      });
-    }
+    const listaEj = ordenarEjerciciosSesionVisualmente(
+      s.ejercicios,
+      ordenBloques,
+      Boolean(s.orden_customizado)
+    );
 
     const bloquesSecuenciales: { nombre: string; ejercicios: any[] }[] = [];
     listaEj.forEach(ej => {
