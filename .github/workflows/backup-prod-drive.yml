@@ -22,9 +22,9 @@ jobs:
 
     steps:
       - name: Configurar Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: '22'
 
       - name: Ejecutar Backup de Firestore PRO y subida a Google Drive
         env:
