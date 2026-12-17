@@ -10,6 +10,7 @@ import {
   getValoresMaestro,
   onCatalogoMaestrosChanged
 } from '../services/maestrosService';
+import { getClientesCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import {
@@ -102,7 +103,9 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
 
   const [saving, setSaving] = useState(false);
 
-  // Inicializar clientes, slots Small Group y valores maestros al abrir
+  const [sgSlotsLoaded, setSgSlotsLoaded] = useState(false);
+
+  // Inicializar clientes desde caché y valores maestros al abrir (sin escanear todas las sesiones futuras si no se usa Small Group)
   useEffect(() => {
     if (!isOpen) return;
 
@@ -111,117 +114,29 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
     setSesiones([]);
     setSelectedSgSlotKey('');
     setSgSlots([]);
+    setSgSlotsLoaded(false);
     setOverwriteMode('replace');
     setMode('cliente');
     setPlantillaNombre('');
     setPlantillaIntensidad(normalizarIntensidad(defaultIntensity));
 
-    const now = new Date();
-    const startOfTodayUTC = new Date(
-      Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
-    );
-
-    // Cargar clientes y luego los slots de Small Group disponibles
-    setLoadingSgSlots(true);
-    getDocs(collection(db, 'clientes'))
-      .then(async snap => {
+    getClientesCatalogo()
+      .then(clientesDocs => {
         const list: { id: string; name: string; search: string }[] = [];
-        const clientesMap: Record<string, string> = {};
-        snap.forEach(d => {
-          const data = d.data();
+        clientesDocs.forEach(d => {
+          const data = d.data;
           const alias = String(data.Alias || data.alias || '').trim();
           const fullName = String(
             data.Nombre_Cliente || data.nombre_cliente || data.Nombre || data.nombre || ''
           ).trim();
           const name = alias || fullName || 'Sin nombre';
           list.push({ id: d.id, name, search: `${alias} ${fullName}` });
-          clientesMap[d.id] = name;
-          if (data.ID_Cliente) {
-            clientesMap[data.ID_Cliente] = name;
-          }
         });
         list.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
         setClientes(list);
-
-        try {
-          const qSG = query(
-            collection(db, 'agenda_sesiones'),
-            where('fecha_hora_inicio', '>=', startOfTodayUTC)
-          );
-          const sgSnap = await getDocs(qSG);
-          const grouped: Record<string, SgSlotOption> = {};
-
-          sgSnap.forEach(d => {
-            const data = d.data();
-            if (!esTipoSmallGroup(data.tipo_sesion)) return;
-            if (isSessionCompletedOrCancelled(data)) return;
-            const fechaObj = parsearFechaFirestore(data.fecha_hora_inicio);
-            if (!fechaObj) return;
-
-            const tsMs = fechaObj.getTime();
-            const key = String(tsMs);
-            const idCli = data.id_cliente || data.ID_Cliente || '';
-            const nombrePart =
-              (idCli && clientesMap[idCli]) ||
-              data.alias ||
-              data.Alias ||
-              data.nombre_cliente ||
-              data.Nombre_Cliente ||
-              data.cliente_nombre ||
-              'Cliente';
-            const ejs = Array.isArray(data.ejercicios) ? data.ejercicios : [];
-
-            if (!grouped[key]) {
-              const dateLabel = `${fechaObj.toLocaleDateString('es-ES', {
-                weekday: 'short',
-                day: '2-digit',
-                month: '2-digit',
-                year: 'numeric',
-                timeZone: 'UTC'
-              })} · ${fechaObj.toLocaleTimeString('es-ES', {
-                hour: '2-digit',
-                minute: '2-digit',
-                timeZone: 'UTC'
-              })}`;
-
-              grouped[key] = {
-                slotKey: key,
-                timestampMs: tsMs,
-                fechaHoraInicio: data.fecha_hora_inicio,
-                dateLabel,
-                firstDocId: d.id,
-                docIds: [],
-                participantes: [],
-                ejercicios: ejs,
-                docsSnapshot: []
-              };
-            }
-
-            grouped[key].docIds.push(d.id);
-            grouped[key].docsSnapshot.push({ id: d.id, data });
-            if (!grouped[key].participantes.includes(nombrePart)) {
-              grouped[key].participantes.push(nombrePart);
-            }
-            if (grouped[key].ejercicios.length === 0 && ejs.length > 0) {
-              grouped[key].ejercicios = ejs;
-              grouped[key].firstDocId = d.id;
-            }
-          });
-
-          const slotsList = Object.values(grouped)
-            .filter(slot => !(excludeSessionId && slot.docIds.includes(excludeSessionId)))
-            .sort((a, b) => a.timestampMs - b.timestampMs);
-
-          setSgSlots(slotsList);
-        } catch (errSg) {
-          console.warn('Error cargando slots de Small Group:', errSg);
-        } finally {
-          setLoadingSgSlots(false);
-        }
       })
       .catch(err => {
         console.warn('Error cargando clientes:', err);
-        setLoadingSgSlots(false);
       });
 
     // Cargar maestros para plantillas
@@ -258,6 +173,112 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
     });
     return () => unsub();
   }, [isOpen, defaultIntensity, defaultTipoSesion, excludeSessionId]);
+
+  // Cargar slots de Small Group únicamente cuando el usuario selecciona esa pestaña
+  useEffect(() => {
+    if (!isOpen || mode !== 'small_group' || sgSlotsLoaded) return;
+
+    let cancelled = false;
+    setLoadingSgSlots(true);
+
+    const now = new Date();
+    const startOfTodayUTC = new Date(
+      Date.UTC(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0)
+    );
+
+    Promise.all([
+      getClientesCatalogo(),
+      getDocs(query(collection(db, 'agenda_sesiones'), where('tipo_sesion', '==', 'Small Group')))
+    ])
+      .then(([clientesDocs, sgSnap]) => {
+        if (cancelled) return;
+        const clientesMap: Record<string, string> = {};
+        clientesDocs.forEach(d => {
+          const data = d.data;
+          const alias = String(data.Alias || data.alias || '').trim();
+          const fullName = String(
+            data.Nombre_Cliente || data.nombre_cliente || data.Nombre || data.nombre || ''
+          ).trim();
+          const name = alias || fullName || 'Sin nombre';
+          clientesMap[d.id] = name;
+          if (data.ID_Cliente) clientesMap[data.ID_Cliente] = name;
+        });
+
+        const grouped: Record<string, SgSlotOption> = {};
+        sgSnap.forEach(d => {
+          const data = d.data();
+          if (isSessionCompletedOrCancelled(data)) return;
+          const fechaObj = parsearFechaFirestore(data.fecha_hora_inicio);
+          if (!fechaObj || fechaObj < startOfTodayUTC) return;
+
+          const tsMs = fechaObj.getTime();
+          const key = String(tsMs);
+          const idCli = data.id_cliente || data.ID_Cliente || '';
+          const nombrePart =
+            (idCli && clientesMap[idCli]) ||
+            data.alias ||
+            data.Alias ||
+            data.nombre_cliente ||
+            data.Nombre_Cliente ||
+            data.cliente_nombre ||
+            'Cliente';
+          const ejs = Array.isArray(data.ejercicios) ? data.ejercicios : [];
+
+          if (!grouped[key]) {
+            const dateLabel = `${fechaObj.toLocaleDateString('es-ES', {
+              weekday: 'short',
+              day: '2-digit',
+              month: '2-digit',
+              year: 'numeric',
+              timeZone: 'UTC'
+            })} · ${fechaObj.toLocaleTimeString('es-ES', {
+              hour: '2-digit',
+              minute: '2-digit',
+              timeZone: 'UTC'
+            })}`;
+
+            grouped[key] = {
+              slotKey: key,
+              timestampMs: tsMs,
+              fechaHoraInicio: data.fecha_hora_inicio,
+              dateLabel,
+              firstDocId: d.id,
+              docIds: [],
+              participantes: [],
+              ejercicios: ejs,
+              docsSnapshot: []
+            };
+          }
+
+          grouped[key].docIds.push(d.id);
+          grouped[key].docsSnapshot.push({ id: d.id, data });
+          if (!grouped[key].participantes.includes(nombrePart)) {
+            grouped[key].participantes.push(nombrePart);
+          }
+          if (grouped[key].ejercicios.length === 0 && ejs.length > 0) {
+            grouped[key].ejercicios = ejs;
+            grouped[key].firstDocId = d.id;
+          }
+        });
+
+        const slotsList = Object.values(grouped)
+          .filter(slot => !(excludeSessionId && slot.docIds.includes(excludeSessionId)))
+          .sort((a, b) => a.timestampMs - b.timestampMs);
+
+        setSgSlots(slotsList);
+        setSgSlotsLoaded(true);
+      })
+      .catch(errSg => {
+        console.warn('Error cargando slots de Small Group:', errSg);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingSgSlots(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, mode, sgSlotsLoaded, excludeSessionId]);
 
   // Cargar sesiones no completadas del cliente seleccionado
   useEffect(() => {

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { doc, getDoc, updateDoc, collection, getDocs } from 'firebase/firestore';
+import { doc, getDoc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { updateDoc } from '../services/offlineSyncService';
+import { getEjerciciosCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import {
@@ -193,13 +195,13 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
     await aplicarMaestros();
 
     try {
-      const [docSnap, catSnap] = await Promise.all([
+      const [docSnap, catDocs] = await Promise.all([
         getDoc(doc(db, 'plantillas_sesiones', plantillaId)),
-        getDocs(collection(db, 'ejercicios'))
+        getEjerciciosCatalogo()
       ]);
 
       const catList: any[] = [];
-      catSnap.forEach(d => catList.push({ id: d.id, ...d.data() }));
+      catDocs.forEach(d => catList.push({ id: d.id, ...d.data }));
       catList.sort((a, b) => (a.Nombre_Ejercicio || '').localeCompare(b.Nombre_Ejercicio || ''));
       setCatalogoEjercicios(catList);
 

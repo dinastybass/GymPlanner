@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { collection, getDocs, doc, setDoc, deleteDoc } from 'firebase/firestore';
+import { collection, getDocs, doc, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
+import { setDoc, deleteDoc } from '../services/offlineSyncService';
+import { getClientesCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import {
@@ -77,9 +79,9 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ onNavigate }) => {
   const cargarClientes = useCallback(async () => {
     setLoading(true);
     try {
-      const [snap, sesSnap] = await Promise.all([
-        getDocs(collection(db, 'clientes')),
-        getDocs(collection(db, 'agenda_sesiones'))
+      const [clientesListRaw, sesSnap] = await Promise.all([
+        getClientesCatalogo(),
+        getDocs(query(collection(db, 'agenda_sesiones'), where('sin_fecha', '==', true)))
       ]);
 
       const countsRaw: Record<string, number> = {};
@@ -96,8 +98,8 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ onNavigate }) => {
 
       const list: any[] = [];
       const countsByDocId: Record<string, number> = {};
-      snap.forEach(d => {
-        const data = d.data();
+      clientesListRaw.forEach(d => {
+        const data = d.data;
         const nom = data.Nombre_Cliente || data.nombre_completo || 'Sin nombre';
         const ali = data.Alias || data.alias || '-';
         const obj = data.Objetivo_Global || data.objetivo_global || '-';

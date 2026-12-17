@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { collection, getDocs, query, where } from 'firebase/firestore';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { collection, onSnapshot, query, where } from 'firebase/firestore';
 import { db } from '../firebase';
 import { useAuth } from '../context/AuthContext';
+import { getClientesCatalogo } from '../services/catalogCacheService';
 import {
   cargarCatalogoMaestros,
   extraerListaMaster,
@@ -171,97 +172,170 @@ export const PantallaSalaView: React.FC<PantallaSalaViewProps> = ({ onBack }) =>
     };
   }, []);
 
-  const actualizarPantallaSala = useCallback(async () => {
+  const clientesMapRef = useRef<Record<string, string>>({});
+  const sesionesDiaRawRef = useRef<any[]>([]);
+  const activeDayKeyRef = useRef<string>('');
+  const unsubSesionesRef = useRef<(() => void) | null>(null);
+  const clientesLoadedRef = useRef<boolean>(false);
+  const clienteRefreshAttemptedIdsRef = useRef<Set<string>>(new Set());
+
+  const cargarMapaClientes = useCallback(async (forceRefresh = false) => {
     try {
-      const { targetDate, targetBlock, esHoyMismo, currentTotalMins } = calcularTurnoObjetivo(
-        diasSemanaRef.current
-      );
+      // Cargar catálogo de clientes 1 sola vez (o bajo demanda si aparece un cliente nuevo sin nombre en caché)
+      const clientesList = await getClientesCatalogo(forceRefresh, 12 * 60 * 60 * 1000);
+      const map: Record<string, string> = {};
+      clientesList.forEach(docC => {
+        const data = docC.data;
+        const nombre =
+          data.Alias || data.alias || data.Nombre_Cliente || data.nombre_completo || 'Sin nombre';
+        map[docC.id] = nombre;
+        if (data.ID_Cliente) {
+          map[data.ID_Cliente] = nombre;
+        }
+      });
+      clientesMapRef.current = map;
+      clientesLoadedRef.current = true;
+    } catch (e) {
+      console.warn('Error cargando mapa de clientes en Pantalla Sala:', e);
+    }
+  }, []);
 
-      const diaNombre = diasSemanaMap[targetDate.getDay()] || '';
-      const diaNum = targetDate.getDate();
-      const mesNombre = mesesMap[targetDate.getMonth()] || '';
+  const recalcularVistaEnMemoria = useCallback(() => {
+    const { targetDate, targetBlock, esHoyMismo, currentTotalMins } = calcularTurnoObjetivo(
+      diasSemanaRef.current
+    );
 
-      setShiftDateLabel(`${diaNombre} — ${diaNum} DE ${mesNombre}`);
-      setShiftBlockLabel(targetBlock);
+    const diaNombre = diasSemanaMap[targetDate.getDay()] || '';
+    const diaNum = targetDate.getDate();
+    const mesNombre = mesesMap[targetDate.getMonth()] || '';
 
+    setShiftDateLabel(`${diaNombre} — ${diaNum} DE ${mesNombre}`);
+    setShiftBlockLabel(targetBlock);
+
+    const clientesMap = clientesMapRef.current;
+    const sesionesCandidatas: any[] = [];
+
+    for (const item of sesionesDiaRawRef.current) {
+      const data = item.data;
+      if (!data.fecha_hora_inicio) continue;
+      if (esSesionCompletada(data) || esSesionCancelada(data)) continue;
+
+      const tipo = (data.tipo_sesion || '').toLowerCase();
+      if (tipo.includes('small') || tipo.includes('group')) continue;
+
+      const fecha = data.fecha_hora_inicio.toDate
+        ? data.fecha_hora_inicio.toDate()
+        : new Date(data.fecha_hora_inicio);
+      const hora = fecha.getUTCHours();
+      const minutos = fecha.getUTCMinutes();
+      const sesionStartMins = hora * 60 + minutos;
+
+      if (targetBlock === 'MAÑANA' && hora >= 14) continue;
+      if (targetBlock === 'TARDE' && hora < 14) continue;
+
+      if (esHoyMismo) {
+        if (currentTotalMins - sesionStartMins > 150) continue;
+        if (sesionStartMins - currentTotalMins > 30) continue;
+      }
+
+      const idCli = data.id_cliente;
+      const nombreCliente =
+        (idCli && clientesMap[idCli]) || data.cliente_nombre || 'Cliente';
+      const timeStr = `${hora.toString().padStart(2, '0')}:${minutos
+        .toString()
+        .padStart(2, '0')}`;
+
+      sesionesCandidatas.push({
+        id: item.id,
+        ...data,
+        fecha,
+        nombreCliente,
+        timeStr
+      });
+    }
+
+    sesionesCandidatas.sort((a, b) => {
+      const diff = a.fecha.getTime() - b.fecha.getTime();
+      if (diff !== 0) return diff;
+      return (a.nombreCliente || '').localeCompare(b.nombreCliente || '');
+    });
+
+    setSesionesActivas(sesionesCandidatas.slice(0, 12));
+  }, []);
+
+  const asegurarSuscripcionDia = useCallback(async () => {
+    try {
+      if (!clientesLoadedRef.current) {
+        await cargarMapaClientes(false);
+      }
+
+      const { targetDate } = calcularTurnoObjetivo(diasSemanaRef.current);
       const y = targetDate.getFullYear();
       const m = targetDate.getMonth();
       const d = targetDate.getDate();
+      const dayKey = `${y}-${m}-${d}`;
 
-      const startOfDay = new Date(Date.UTC(y, m, d, 0, 0, 0));
-      const endOfDay = new Date(Date.UTC(y, m, d, 23, 59, 59, 999));
-
-      const [snapClientes, snapSesiones] = await Promise.all([
-        getDocs(collection(db, 'clientes')),
-        getDocs(
-          query(
-            collection(db, 'agenda_sesiones'),
-            where('fecha_hora_inicio', '>=', startOfDay),
-            where('fecha_hora_inicio', '<=', endOfDay)
-          )
-        )
-      ]);
-
-      const clientesMap: Record<string, string> = {};
-      snapClientes.forEach(docC => {
-        const data = docC.data();
-        const nombre =
-          data.Alias || data.alias || data.Nombre_Cliente || data.nombre_completo || 'Sin nombre';
-        clientesMap[docC.id] = nombre;
-      });
-
-      const sesionesCandidatas: any[] = [];
-      snapSesiones.forEach(docSnap => {
-        const data = docSnap.data();
-        if (!data.fecha_hora_inicio) return;
-        if (esSesionCompletada(data) || esSesionCancelada(data)) return;
-
-        const tipo = (data.tipo_sesion || '').toLowerCase();
-        if (tipo.includes('small') || tipo.includes('group')) return;
-
-        const fecha = data.fecha_hora_inicio.toDate
-          ? data.fecha_hora_inicio.toDate()
-          : new Date(data.fecha_hora_inicio);
-        const hora = fecha.getUTCHours();
-        const minutos = fecha.getUTCMinutes();
-        const sesionStartMins = hora * 60 + minutos;
-
-        if (targetBlock === 'MAÑANA' && hora >= 14) return;
-        if (targetBlock === 'TARDE' && hora < 14) return;
-
-        // No mostrar sesiones que empezaron hace más de 2h 30m ni posteriores a 30 minutos desde la hora actual (solo aplica en el día en curso)
-        if (esHoyMismo) {
-          if (currentTotalMins - sesionStartMins > 150) return;
-          if (sesionStartMins - currentTotalMins > 30) return;
+      if (activeDayKeyRef.current !== dayKey || !unsubSesionesRef.current) {
+        if (unsubSesionesRef.current) {
+          unsubSesionesRef.current();
+          unsubSesionesRef.current = null;
         }
+        // Si cambió el día operativo, refrescamos catálogo de clientes una vez para el nuevo día
+        if (activeDayKeyRef.current && activeDayKeyRef.current !== dayKey) {
+          clienteRefreshAttemptedIdsRef.current.clear();
+          await cargarMapaClientes(true);
+        }
+        activeDayKeyRef.current = dayKey;
 
-        const idCli = data.id_cliente;
-        const nombreCliente =
-          (idCli && clientesMap[idCli]) || data.cliente_nombre || 'Cliente';
-        const timeStr = `${hora.toString().padStart(2, '0')}:${minutos
-          .toString()
-          .padStart(2, '0')}`;
+        const startOfDay = new Date(Date.UTC(y, m, d, 0, 0, 0));
+        const endOfDay = new Date(Date.UTC(y, m, d, 23, 59, 59, 999));
 
-        sesionesCandidatas.push({
-          id: docSnap.id,
-          ...data,
-          fecha,
-          nombreCliente,
-          timeStr
-        });
-      });
+        const qDay = query(
+          collection(db, 'agenda_sesiones'),
+          where('fecha_hora_inicio', '>=', startOfDay),
+          where('fecha_hora_inicio', '<=', endOfDay)
+        );
 
-      sesionesCandidatas.sort((a, b) => {
-        const diff = a.fecha.getTime() - b.fecha.getTime();
-        if (diff !== 0) return diff;
-        return (a.nombreCliente || '').localeCompare(b.nombreCliente || '');
-      });
+        unsubSesionesRef.current = onSnapshot(
+          qDay,
+          snap => {
+            const rawList: any[] = [];
+            let missingClientId = '';
+            snap.forEach(docSnap => {
+              const docData = docSnap.data();
+              rawList.push({ id: docSnap.id, data: docData });
+              const idCli = docData.id_cliente;
+              if (
+                idCli &&
+                !clientesMapRef.current[idCli] &&
+                !clienteRefreshAttemptedIdsRef.current.has(idCli)
+              ) {
+                missingClientId = idCli;
+              }
+            });
+            sesionesDiaRawRef.current = rawList;
+            recalcularVistaEnMemoria();
 
-      setSesionesActivas(sesionesCandidatas.slice(0, 12));
+            if (missingClientId) {
+              clienteRefreshAttemptedIdsRef.current.add(missingClientId);
+              cargarMapaClientes(true).then(() => recalcularVistaEnMemoria());
+            }
+          },
+          err => {
+            console.warn('Error en suscripción en tiempo real de Pantalla Sala:', err);
+            if (unsubSesionesRef.current) {
+              unsubSesionesRef.current();
+              unsubSesionesRef.current = null;
+            }
+          }
+        );
+      } else {
+        recalcularVistaEnMemoria();
+      }
     } catch (e) {
       console.error('Error actualizando Pantalla Sala:', e);
     }
-  }, []);
+  }, [cargarMapaClientes, recalcularVistaEnMemoria]);
 
   const aplicarMaestros = useCallback(async () => {
     try {
@@ -285,15 +359,53 @@ export const PantallaSalaView: React.FC<PantallaSalaViewProps> = ({ onBack }) =>
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    let minuteTimeout: ReturnType<typeof setTimeout> | null = null;
+
+    // Reloj local sincronizado exactamente al segundo :00 de cada minuto (0 lecturas de BBDD).
+    // Así las sesiones aparecen puntualmente al dar en punto o y media, y los cambios de estado
+    // (completar/editar/añadir) llegan al instante por eventos en tiempo real de Firestore.
+    const scheduleNextMinuteTick = () => {
+      if (cancelled) return;
+      const now = new Date();
+      const msUntilNextMinute =
+        (60 - now.getSeconds()) * 1000 - now.getMilliseconds() + 50;
+      minuteTimeout = setTimeout(() => {
+        if (cancelled) return;
+        asegurarSuscripcionDia();
+        scheduleNextMinuteTick();
+      }, Math.max(250, msUntilNextMinute));
+    };
+
+    const handleReconnect = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      asegurarSuscripcionDia();
+    };
+
     const init = async () => {
       await aplicarMaestros();
-      await actualizarPantallaSala();
+      if (!cancelled) {
+        await asegurarSuscripcionDia();
+        scheduleNextMinuteTick();
+      }
     };
     init();
 
-    const interval = setInterval(actualizarPantallaSala, 60000);
-    return () => clearInterval(interval);
-  }, [aplicarMaestros, actualizarPantallaSala]);
+    window.addEventListener('online', handleReconnect);
+    document.addEventListener('visibilitychange', handleReconnect);
+
+    return () => {
+      cancelled = true;
+      if (minuteTimeout) clearTimeout(minuteTimeout);
+      window.removeEventListener('online', handleReconnect);
+      document.removeEventListener('visibilitychange', handleReconnect);
+      if (unsubSesionesRef.current) {
+        unsubSesionesRef.current();
+        unsubSesionesRef.current = null;
+      }
+      activeDayKeyRef.current = '';
+    };
+  }, [aplicarMaestros, asegurarSuscripcionDia]);
 
   useEffect(() => {
     return onCatalogoMaestrosChanged(() => {

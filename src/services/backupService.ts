@@ -486,7 +486,11 @@ export async function generarBackupCompletoJSON(
         query(collection(db, 'maestros'), where('seccion', '>', ''))
       );
       maestrosSnap.forEach((docSnap) => {
-        if (docSnap.id.startsWith('backup_') || docSnap.id === GDRIVE_CONFIG_DOC_ID) {
+        if (
+          docSnap.id.startsWith('backup_') ||
+          docSnap.id === GDRIVE_CONFIG_DOC_ID ||
+          docSnap.id === 'config_mantenimiento_v1'
+        ) {
           return;
         }
         colDocs[docSnap.id] = serializeFirestoreValue(docSnap.data());

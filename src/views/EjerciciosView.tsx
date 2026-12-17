@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { collection, getDocs, doc, setDoc, deleteDoc } from 'firebase/firestore';
+import { doc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { setDoc, deleteDoc } from '../services/offlineSyncService';
+import { getEjerciciosCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import {
@@ -118,10 +120,10 @@ export const EjerciciosView: React.FC<EjerciciosViewProps> = ({ onNavigate }) =>
     setLoading(true);
     try {
       await limpiarSesionesAntiguasYEjerciciosHuerfanos();
-      const snap = await getDocs(collection(db, 'ejercicios'));
+      const snap = await getEjerciciosCatalogo();
       const list: any[] = [];
       snap.forEach(d => {
-        const data = d.data();
+        const data = d.data;
         const toArray = (val: any): string[] => {
           if (!val) return [];
           if (Array.isArray(val)) return val.map(x => String(x).trim()).filter(Boolean);

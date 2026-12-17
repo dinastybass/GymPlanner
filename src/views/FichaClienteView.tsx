@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { updateDoc, deleteDoc, addDoc, writeBatch } from '../services/offlineSyncService';
+import { getClientesCatalogo, getEjerciciosCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import { clonarProfundoPreservandoFechas } from '../services/undoService';
@@ -276,12 +277,12 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
       await limpiarSesionesAntiguasYEjerciciosHuerfanos();
       await procesarCaducidadSesionesSinFechaPorMeses(clientId);
 
-      const [docSnap, sesSnap, catSnap, prSnap, allCliSnap] = await Promise.all([
+      const [docSnap, sesSnap, allEjDocs, prSnap, allCliDocs] = await Promise.all([
         getDoc(doc(db, 'clientes', clientId)),
         getDocs(query(collection(db, 'agenda_sesiones'), where('id_cliente', '==', clientId))),
-        getDocs(query(collection(db, 'ejercicios'), where('es_de_progreso', '==', true))),
+        getEjerciciosCatalogo(),
         getDocs(query(collection(db, 'progreso_clientes'), where('id_cliente', '==', clientId))),
-        getDocs(collection(db, 'clientes'))
+        getClientesCatalogo()
       ]);
 
       let cliData: any = null;
@@ -292,8 +293,8 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
           altClientId = String(cliData.ID_Cliente).trim();
         }
       } else {
-        allCliSnap.forEach(d => {
-          const c = d.data();
+        allCliDocs.forEach(d => {
+          const c = d.data;
           if (c.ID_Cliente === clientId) {
             cliData = c;
             altClientId = d.id;
@@ -399,7 +400,11 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
       setOpenMonths(prev => ({ ...initialOpenMonths, ...prev }));
 
       const catList: any[] = [];
-      catSnap.forEach(d => catList.push({ id: d.id, ...d.data() }));
+      allEjDocs.forEach(d => {
+        if (d.data.es_de_progreso === true) {
+          catList.push({ id: d.id, ...d.data });
+        }
+      });
       catList.sort((a, b) => (a.Nombre_Ejercicio || '').localeCompare(b.Nombre_Ejercicio || ''));
       setCatalogoProgreso(catList);
 
@@ -417,8 +422,8 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
       setRegistrosPR(prList);
 
       const allClis: any[] = [];
-      allCliSnap.forEach(d => {
-        const data = d.data();
+      allCliDocs.forEach(d => {
+        const data = d.data;
         const est = (data.Estado_Cliente || data.estado || 'Activo').toLowerCase();
         if (!est.includes('baja') && !est.includes('inactivo')) {
           const nom = data.Alias || data.alias || data.Nombre_Cliente || data.nombre_completo || 'Sin nombre';
