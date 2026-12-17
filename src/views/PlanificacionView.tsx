@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { collection, getDocs, query, where, doc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { updateDoc, addDoc } from '../services/offlineSyncService';
+import { getClientesCatalogo } from '../services/catalogCacheService';
 import {
   cargarCatalogoMaestros,
   extraerListaMaster,
@@ -172,10 +173,10 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
       await aplicarMaestros();
 
       try {
-        const snapClientes = await getDocs(collection(db, 'clientes'));
+        const snapClientes = await getClientesCatalogo();
         const map: Record<string, string> = {};
         snapClientes.forEach(d => {
-          const data = d.data();
+          const data = d.data;
           const nombre =
             (data.Alias && String(data.Alias).trim() !== '' ? data.Alias : '') ||
             data.alias ||

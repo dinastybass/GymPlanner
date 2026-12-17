@@ -6,14 +6,35 @@ import {
   query,
   where
 } from 'firebase/firestore';
-import { db } from '../firebase';
+import { db, isProduction } from '../firebase';
 import { writeBatch } from './offlineSyncService';
+import { getClientesCatalogo } from './catalogCacheService';
 import { FirestoreOp, clonarProfundoPreservandoFechas } from './undoService';
 import { esSesionCompletada, esSesionCancelada, parsearFechaFirestore } from '../utils/helpers';
 import {
   getMesesMargenReprogramacion,
   obtenerFechaLimiteReprogramacionUTC
 } from './maestrosService';
+
+const MAINTENANCE_ENV_SLUG = isProduction ? 'prod' : 'dev';
+
+function isCooldownActive(storageKey: string, ttlMs: number): boolean {
+  try {
+    const raw = localStorage.getItem(storageKey);
+    const ts = raw ? Number(raw) : 0;
+    return ts > 0 && Date.now() - ts < ttlMs;
+  } catch {
+    return false;
+  }
+}
+
+function markCooldownNow(storageKey: string): void {
+  try {
+    localStorage.setItem(storageKey, String(Date.now()));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 export interface MovimientoLogCliente {
   id: string;
@@ -1401,22 +1422,30 @@ function parseFechaFromDetalleLog(detalle?: string): Date | null {
  *   y horas exactos como Pendientes/Vencidas, elimina las sesiones "Sin fecha" generadas por el
  *   proceso automático y limpia los registros automáticos del historial del cliente.
  */
-export async function revertirVencimientosAutomaticos(): Promise<{
+export async function revertirVencimientosAutomaticos(force = false): Promise<{
   clientesRestaurados: number;
   sesionesRestauradas: number;
   sinFechaEliminadas: number;
 }> {
-  if (revirtiendoVencimientosLock) {
+  const cooldownKey = `gym_revert_auto_venc_ts_v1_${MAINTENANCE_ENV_SLUG}`;
+  if (revirtiendoVencimientosLock || (!force && isCooldownActive(cooldownKey, 24 * 60 * 60 * 1000))) {
     return { clientesRestaurados: 0, sesionesRestauradas: 0, sinFechaEliminadas: 0 };
   }
   revirtiendoVencimientosLock = true;
 
   try {
-    const [clientesSnap, sfAutoSnap, modAutoSnap] = await Promise.all([
-      getDocs(collection(db, 'clientes')),
+    // Consultar primero únicamente sesiones creadas/editadas por "Sistema Automático" (0 lecturas si no hay ninguna)
+    const [sfAutoSnap, modAutoSnap] = await Promise.all([
       getDocs(query(collection(db, 'agenda_sesiones'), where('creado_por', '==', 'Sistema Automático'))),
       getDocs(query(collection(db, 'agenda_sesiones'), where('ultimo_editor', '==', 'Sistema Automático')))
     ]);
+
+    if (sfAutoSnap.empty && modAutoSnap.empty) {
+      markCooldownNow(cooldownKey);
+      return { clientesRestaurados: 0, sesionesRestauradas: 0, sinFechaEliminadas: 0 };
+    }
+
+    const clientesCached = await getClientesCatalogo();
 
     interface ClienteBucket {
       docId: string | null;
@@ -1429,8 +1458,8 @@ export async function revertirVencimientosAutomaticos(): Promise<{
     const idToKey = new Map<string, string>();
     const affectedKeys = new Set<string>();
 
-    clientesSnap.forEach(d => {
-      const data = d.data();
+    clientesCached.forEach(d => {
+      const data = d.data;
       const key = d.id;
       const ids = new Set<string>([d.id]);
       idToKey.set(d.id, key);
@@ -1453,6 +1482,7 @@ export async function revertirVencimientosAutomaticos(): Promise<{
         affectedKeys.add(key);
       }
     });
+    markCooldownNow(cooldownKey);
 
     const registerSessionClient = (sesDoc: any) => {
       const sData = sesDoc.data();
@@ -1847,9 +1877,17 @@ export function obtenerFechaOrigenSesionSinFecha(data: any): Date | null {
  *   3) Registra el movimiento en el historial del cliente.
  */
 export async function procesarCaducidadSesionesSinFechaPorMeses(
-  idClienteOpcional?: string
+  idClienteOpcional?: string,
+  force = false
 ): Promise<number> {
-  if (procesandoCaducidadSinFechaLock) return 0;
+  const scope = idClienteOpcional ? `cli_${idClienteOpcional}` : 'global';
+  const cooldownKey = `gym_caducidad_sf_ts_v1_${MAINTENANCE_ENV_SLUG}_${scope}`;
+  if (
+    procesandoCaducidadSinFechaLock ||
+    (!force && isCooldownActive(cooldownKey, 12 * 60 * 60 * 1000))
+  ) {
+    return 0;
+  }
   procesandoCaducidadSinFechaLock = true;
 
   try {
@@ -1891,6 +1929,7 @@ export async function procesarCaducidadSesionesSinFechaPorMeses(
       });
     }
 
+    markCooldownNow(cooldownKey);
     if (docsSinFecha.length === 0) return 0;
 
     // Agrupar por cliente para actualizar sesiones e historial en bloque
@@ -1983,12 +2022,37 @@ export async function limpiarSesionesAntiguasYEjerciciosHuerfanos(force = false)
   sesionesLimpiadas: number;
   plantillasLimpiadas: number;
 }> {
-  if (limpiandoIntegridadLock || (limpiezaEjecutadaEnSesion && !force)) {
+  const cooldownKey = `gym_integrity_cleanup_ts_v1_${MAINTENANCE_ENV_SLUG}`;
+  const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  if (
+    limpiandoIntegridadLock ||
+    (!force && (limpiezaEjecutadaEnSesion || isCooldownActive(cooldownKey, SEVEN_DAYS_MS)))
+  ) {
     return { sesionesAntiguasBorradas: 0, sesionesLimpiadas: 0, plantillasLimpiadas: 0 };
   }
   limpiandoIntegridadLock = true;
 
   try {
+    // Comprobar bandera compartida en Firestore (1 sola lectura) para evitar que varios dispositivos escaneen toda la BBDD
+    if (!force) {
+      try {
+        const mantSnap = await getDoc(doc(db, 'maestros', 'config_mantenimiento_v1'));
+        if (mantSnap.exists()) {
+          const lastTs = Number(mantSnap.data()?.lastIntegrityCleanupMs || 0);
+          if (lastTs > 0 && Date.now() - lastTs < SEVEN_DAYS_MS) {
+            markCooldownNow(cooldownKey);
+            limpiezaEjecutadaEnSesion = true;
+            return { sesionesAntiguasBorradas: 0, sesionesLimpiadas: 0, plantillasLimpiadas: 0 };
+          }
+        }
+      } catch {
+        // Si falla lectura de control, no lanzar escaneo masivo
+        markCooldownNow(cooldownKey);
+        limpiezaEjecutadaEnSesion = true;
+        return { sesionesAntiguasBorradas: 0, sesionesLimpiadas: 0, plantillasLimpiadas: 0 };
+      }
+    }
+
     const fechaCorteSept2026Ms = Date.UTC(2026, 8, 1, 0, 0, 0, 0); // 1 Septiembre 2026 00:00 UTC
 
     const [catSnap, sesSnap, plantSnap, prSnap] = await Promise.all([
@@ -2253,7 +2317,19 @@ export async function limpiarSesionesAntiguasYEjerciciosHuerfanos(force = false)
       await batch.commit();
     }
 
+    markCooldownNow(cooldownKey);
     limpiezaEjecutadaEnSesion = true;
+    try {
+      const mantBatch = writeBatch(db);
+      mantBatch.set(
+        doc(db, 'maestros', 'config_mantenimiento_v1'),
+        { lastIntegrityCleanupMs: Date.now(), updatedAt: new Date().toISOString() },
+        { merge: true }
+      );
+      await mantBatch.commit();
+    } catch {
+      // ignore if user role has read-only access to maestros
+    }
     return { sesionesAntiguasBorradas, sesionesLimpiadas, plantillasLimpiadas };
   } catch (e) {
     console.error('Error en limpiarSesionesAntiguasYEjerciciosHuerfanos:', e);

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
 import { User, onAuthStateChanged, signInWithEmailAndPassword, signOut } from 'firebase/auth';
 import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { auth, db } from '../firebase';
@@ -65,6 +65,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     ...MODULOS_ACTIVOS_DEFAULT
   }));
   const [loading, setLoading] = useState(true);
+  const roleRef = useRef(role);
+  const userNameRef = useRef(userName);
+  roleRef.current = role;
+  userNameRef.current = userName;
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
@@ -198,19 +202,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Escucha en tiempo real (Firestore onSnapshot) para aplicar al instante cambios de permisos, módulos o rol de usuario
   useEffect(() => {
-    if (!user) return;
+    if (!user?.uid) return;
     const email = user.email || '';
     const emailKey = email.trim().toLowerCase();
     const esTvSala = esCorreoProyectorSala(emailKey);
     const esSuper = esCorreoSuperAdmin(emailKey);
 
+    let firstPermisosSnap = true;
     const unsubPermisos = onSnapshot(
       doc(db, 'maestros', 'config_permisos_roles'),
       async () => {
+        if (firstPermisosSnap) {
+          firstPermisosSnap = false;
+          return;
+        }
         try {
           const matriz = await cargarMatrizPermisos(true);
-          if (role) {
-            setPermissions(obtenerPermisosRolDesdeMatriz(matriz, role));
+          if (roleRef.current) {
+            setPermissions(obtenerPermisosRolDesdeMatriz(matriz, roleRef.current));
           }
         } catch {
           // ignore snapshot error
@@ -219,9 +228,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       () => {}
     );
 
+    let firstModulosSnap = true;
     const unsubModulos = onSnapshot(
       doc(db, 'maestros', 'config_modulos_app'),
       async () => {
+        if (firstModulosSnap) {
+          firstModulosSnap = false;
+          return;
+        }
         try {
           const modulosCfg = await cargarModulosActivos(true);
           setModulosActivos(modulosCfg);
@@ -242,14 +256,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const nuevoRol = String(data.rol || '').trim();
           const rolResuelto =
             nuevoRol && nuevoRol.toLowerCase() !== 'sin asignar' ? nuevoRol : 'Básico';
-          if (rolResuelto !== role) {
+          if (rolResuelto !== roleRef.current) {
             localStorage.setItem('userRole', rolResuelto);
             setRole(rolResuelto);
             const matriz = await cargarMatrizPermisos();
             setPermissions(obtenerPermisosRolDesdeMatriz(matriz, rolResuelto));
           }
           if (data.nombre || data.alias) {
-            const nuevoNombre = data.nombre || data.alias || userName;
+            const nuevoNombre = data.nombre || data.alias || userNameRef.current;
             const nuevoAlias = obtenerNombreCortoOAlias(data.nombre, data.alias, nuevoNombre);
             localStorage.setItem('gym_user_name', nuevoNombre);
             localStorage.setItem('gym_user_alias', nuevoAlias);
@@ -266,7 +280,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubModulos();
       if (unsubUserDoc) unsubUserDoc();
     };
-  }, [user, role, userName]);
+  }, [user?.uid, user?.email]);
 
   const login = async (email: string, pass: string) => {
     const cred = await signInWithEmailAndPassword(auth, email, pass);

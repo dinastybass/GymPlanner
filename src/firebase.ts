@@ -4,8 +4,9 @@ import {
   initializeFirestore,
   Firestore,
   setLogLevel,
+  memoryLocalCache,
   persistentLocalCache,
-  persistentMultipleTabManager
+  persistentSingleTabManager
 } from 'firebase/firestore';
 import { getAuth } from 'firebase/auth';
 
@@ -42,19 +43,41 @@ const app = getApps().length > 0 ? getApps()[0] : initializeApp(activeConfig);
 // Evitar falsos errores de conexión WebChannel en entornos con proxy / iframe
 setLogLevel('silent');
 
+// Detectar iPad / iPhone (incluyendo iPadOS en modo escritorio: Macintosh + pantalla táctil)
+const isAppleTouchDevice = (() => {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const platform = navigator.platform || '';
+  const maxTouchPoints = navigator.maxTouchPoints || 0;
+  return (
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (platform === 'MacIntel' && maxTouchPoints > 1) ||
+    (/Macintosh/i.test(ua) && maxTouchPoints > 1)
+  );
+})();
+
 let db: Firestore;
 try {
-  db = initializeFirestore(app, {
-    experimentalAutoDetectLongPolling: true,
-    localCache: persistentLocalCache({
-      tabManager: persistentMultipleTabManager()
-    })
-  });
+  if (isAppleTouchDevice) {
+    // En iPadOS/iOS Safari, IndexedDB multi-tab suele bloquear escrituras al suspender la pestaña.
+    // Usar caché en memoria + long polling garantiza guardado directo al servidor y visibilidad inmediata entre dispositivos.
+    db = initializeFirestore(app, {
+      experimentalForceLongPolling: true,
+      localCache: memoryLocalCache()
+    });
+  } else {
+    db = initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+      localCache: persistentLocalCache({
+        tabManager: persistentSingleTabManager({ forceOwnership: true })
+      })
+    });
+  }
 } catch {
   try {
     db = initializeFirestore(app, {
       experimentalAutoDetectLongPolling: true,
-      localCache: persistentLocalCache()
+      localCache: memoryLocalCache()
     });
   } catch {
     db = getFirestore(app);

@@ -15,10 +15,10 @@ export const OfflineStatusBanner: React.FC = () => {
     });
   }, []);
 
-  const { isOnline, pendingCount, isSyncing, justSynced } = status;
+  const { isOnline, pendingCount, isSyncing, justSynced, syncError } = status;
 
-  // Cuando hay conexión normal y no hay cambios pendientes ni recién sincronizados, no mostrar nada
-  if (isOnline && !isSyncing && pendingCount === 0 && !justSynced) {
+  // Cuando hay conexión normal y no hay cambios pendientes ni recién sincronizados ni avisos, no mostrar nada
+  if (isOnline && !isSyncing && pendingCount === 0 && !justSynced && !syncError) {
     return null;
   }
 
@@ -40,20 +40,24 @@ export const OfflineStatusBanner: React.FC = () => {
     );
   }
 
-  if (isSyncing || pendingCount > 0) {
+  if (isSyncing || pendingCount > 0 || syncError) {
     return (
       <div
         className="offline-top-banner syncing-mode"
         role="status"
         aria-live="polite"
         onClick={() => sincronizarCambiosPendientesAhora()}
-        title="Haz clic para forzar la sincronización ahora"
+        title="Pulsa para reintentar la sincronización ahora"
         style={{ cursor: 'pointer' }}
       >
         <div className="offline-banner-inner">
           <span className="offline-banner-text">
-            <span className="ui-icon">🔄</span>
-            <span>Sincronizando cambios con la nube...</span>
+            <span className="ui-icon">{syncError && !isSyncing ? '⚠️' : '🔄'}</span>
+            <span>
+              {syncError && !isSyncing
+                ? syncError
+                : 'Sincronizando cambios con la nube...'}
+            </span>
           </span>
           {pendingCount > 0 && (
             <span className="offline-pending-counter">

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { collection, getDocs, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, doc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { addDoc, updateDoc, deleteDoc } from '../services/offlineSyncService';
+import { getPlantillasCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import {
@@ -67,10 +69,10 @@ export const PlantillasView: React.FC<PlantillasViewProps> = ({ onNavigate }) =>
   const cargarPlantillas = useCallback(async () => {
     setLoading(true);
     try {
-      const snap = await getDocs(collection(db, 'plantillas_sesiones'));
+      const snap = await getPlantillasCatalogo();
       const list: any[] = [];
       snap.forEach(d => {
-        list.push({ id: d.id, ...d.data() });
+        list.push({ id: d.id, ...d.data });
       });
       setPlantillasData(list);
     } catch (e) {

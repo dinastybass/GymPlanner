@@ -9,6 +9,11 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import { updateDoc, writeBatch } from '../services/offlineSyncService';
+import {
+  getClientesCatalogo,
+  getEjerciciosCatalogo,
+  getPlantillasCatalogo
+} from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import {
@@ -201,17 +206,17 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
 
     try {
       await limpiarSesionesAntiguasYEjerciciosHuerfanos();
-      const [sesSnap, catSnap, cliSnap, plantSnap] = await Promise.all([
+      const [sesSnap, catDocs, cliDocs, plantDocs] = await Promise.all([
         getDoc(doc(db, 'agenda_sesiones', sessionId)),
-        getDocs(collection(db, 'ejercicios')),
-        getDocs(collection(db, 'clientes')),
-        getDocs(collection(db, 'plantillas_sesiones'))
+        getEjerciciosCatalogo(),
+        getClientesCatalogo(),
+        getPlantillasCatalogo()
       ]);
 
       const cMap: Record<string, { nombre: string; programador: string }> = {};
       const cliList: any[] = [];
-      cliSnap.forEach(d => {
-        const data = d.data();
+      cliDocs.forEach(d => {
+        const data = d.data;
         const nom = data.Alias || data.alias || data.Nombre_Cliente || data.nombre_completo || 'Sin nombre';
         const prog = data.Programador || data.programador || 'Sin asignar';
         cMap[d.id] = { nombre: nom, programador: prog };
@@ -225,12 +230,12 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
       setTodosLosClientes(cliList);
 
       const catList: any[] = [];
-      catSnap.forEach(d => catList.push({ id: d.id, ...d.data() }));
+      catDocs.forEach(d => catList.push({ id: d.id, ...d.data }));
       catList.sort((a, b) => (a.Nombre_Ejercicio || '').localeCompare(b.Nombre_Ejercicio || ''));
       setCatalogoEjercicios(catList);
 
       const plantList: any[] = [];
-      plantSnap.forEach(d => plantList.push({ id: d.id, ...d.data() }));
+      plantDocs.forEach(d => plantList.push({ id: d.id, ...d.data }));
       plantList.sort((a, b) => (a.nombre || '').localeCompare(b.nombre || ''));
       setPlantillasDisponibles(plantList);
 

@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { collection, getDocs, query, where, doc, writeBatch } from 'firebase/firestore';
+import { collection, getDocs, query, where, doc } from 'firebase/firestore';
 import { db } from '../firebase';
+import { writeBatch } from '../services/offlineSyncService';
+import { getClientesCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import {
   getListaProgramadores,
@@ -49,9 +51,9 @@ export const ProgramacionesPendientesView: React.FC<ProgramacionesPendientesView
 
     const cMap: Record<string, { nombre: string; programador: string }> = {};
     try {
-      const snapCli = await getDocs(collection(db, 'clientes'));
+      const snapCli = await getClientesCatalogo();
       snapCli.forEach(d => {
-        const data = d.data();
+        const data = d.data;
         const nom = data.Alias || data.alias || data.Nombre_Cliente || data.nombre_completo || 'Sin nombre';
         const prog = data.Programador || data.programador || 'Sin asignar';
         cMap[d.id] = { nombre: nom, programador: prog };

@@ -9,6 +9,7 @@ import {
   doc
 } from 'firebase/firestore';
 import { setDoc, deleteDoc } from '../services/offlineSyncService';
+import { getClientesCatalogo } from '../services/catalogCacheService';
 import {
   getValoresMaestro,
   obtenerFechaLimiteReprogramacionUTC,
@@ -492,9 +493,9 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
 
       const clientesMap: Record<string, string> = {};
       const cliArr: { id: string; alias: string; nombre: string }[] = [];
-      const clientesSnap = await getDocs(collection(db, "clientes"));
+      const clientesSnap = await getClientesCatalogo();
       clientesSnap.forEach(d => {
-        const c = d.data();
+        const c = d.data;
         const code = c.ID_Cliente || d.id;
         const alias = (c.Alias && c.Alias.trim() !== '') ? c.Alias : (c.Nombre_Cliente || code);
         clientesMap[code] = alias;

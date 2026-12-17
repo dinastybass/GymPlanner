@@ -1,10 +1,6 @@
 import {
-  collection,
   doc,
-  getDocs,
   getDocFromServer,
-  query,
-  where,
   setDoc as fbSetDoc,
   updateDoc as fbUpdateDoc,
   deleteDoc as fbDeleteDoc,
@@ -18,7 +14,8 @@ import {
   Firestore,
   Timestamp
 } from 'firebase/firestore';
-import { db, isProduction } from '../firebase';
+import { db } from '../firebase';
+import { invalidarCatalogoCache } from './catalogCacheService';
 
 export interface PendingOfflineMutation {
   key: string; // `${collection}/${docId}`
@@ -37,9 +34,13 @@ export interface OfflineSyncStatus {
   isSyncing: boolean;
   justSynced: boolean;
   lastSyncedCount: number;
+  syncError: string | null;
 }
 
 const STORAGE_KEY_PENDING_OPS = 'gym_offline_pending_ops_v1';
+const WRITE_SERVER_CONFIRM_TIMEOUT_MS = 7000;
+const AUTO_RETRY_INTERVAL_MS = 15000;
+
 const TRACKED_COLLECTIONS = new Set([
   'agenda_sesiones',
   'clientes',
@@ -50,14 +51,42 @@ const TRACKED_COLLECTIONS = new Set([
   'usuarios_app'
 ]);
 
+const NON_RETRYABLE_ERROR_CODES = new Set([
+  'permission-denied',
+  'unauthenticated',
+  'invalid-argument',
+  'failed-precondition',
+  'out-of-range'
+]);
+
 let isBrowserOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
 let isCurrentlySyncing = false;
 let justSyncedFlag = false;
 let lastSyncedCountVal = 0;
+let lastSyncError: string | null = null;
 let justSyncedTimer: ReturnType<typeof setTimeout> | null = null;
-let cacheWarmed = false;
 
 const statusListeners = new Set<(status: OfflineSyncStatus) => void>();
+
+function isRetryableFirestoreError(err: any): boolean {
+  const code = String(err?.code || '').toLowerCase();
+  if (NON_RETRYABLE_ERROR_CODES.has(code)) return false;
+  return true;
+}
+
+function formatFriendlySyncError(err: any): string {
+  const code = String(err?.code || '').toLowerCase();
+  if (code === 'resource-exhausted') {
+    return 'Límite diario de consultas temporalmente alcanzado. Reintentando guardar automáticamente...';
+  }
+  if (code === 'unavailable' || code === 'deadline-exceeded') {
+    return 'Conexión inestable. Guardado en este dispositivo y reintentando sincronizar...';
+  }
+  if (code === 'permission-denied' || code === 'unauthenticated') {
+    return 'Tu sesión ha caducado o no tienes permiso para guardar este cambio. Vuelve a iniciar sesión.';
+  }
+  return 'Guardado pendiente de confirmación en la nube. Pulsa aquí para reintentar.';
+}
 
 function serializeForStorage(val: any): any {
   if (val === null || val === undefined) return val;
@@ -151,7 +180,8 @@ export function getOfflineSyncStatus(): OfflineSyncStatus {
     pendingCount: pendingOpsMap.size,
     isSyncing: isCurrentlySyncing,
     justSynced: justSyncedFlag,
-    lastSyncedCount: lastSyncedCountVal
+    lastSyncedCount: lastSyncedCountVal,
+    syncError: lastSyncError
   };
 }
 
@@ -180,6 +210,7 @@ function marcarSincronizadoBrevemente(count: number) {
   if (count <= 0) return;
   lastSyncedCountVal = count;
   justSyncedFlag = true;
+  lastSyncError = null;
   if (justSyncedTimer) clearTimeout(justSyncedTimer);
   justSyncedTimer = setTimeout(() => {
     justSyncedFlag = false;
@@ -187,7 +218,11 @@ function marcarSincronizadoBrevemente(count: number) {
   }, 3500);
 }
 
-function extraerInfoRef(ref: DocumentReference<any>): { collectionName: string; docId: string; key: string } {
+function extraerInfoRef(ref: DocumentReference<any>): {
+  collectionName: string;
+  docId: string;
+  key: string;
+} {
   const pathParts = ref.path.split('/');
   const docId = ref.id || pathParts[pathParts.length - 1] || '';
   const collectionName = pathParts.length >= 2 ? pathParts[pathParts.length - 2] : '';
@@ -257,6 +292,8 @@ function registrarMutacionEnCola(params: {
 }): string {
   const { collectionName, docId, type, data, merge, nowMs, fieldTimestamps } = params;
   const key = `${collectionName}/${docId}`;
+  if (collectionName === 'usuarios_app') return key;
+
   const existing = pendingOpsMap.get(key);
 
   if (type === 'delete') {
@@ -269,7 +306,6 @@ function registrarMutacionEnCola(params: {
       fieldTimestamps: {}
     });
   } else if (existing && existing.type !== 'delete') {
-    // Fusionar cambios realizados sobre la misma sesión mientras se está offline
     const mergedData = {
       ...(existing.data || {}),
       ...(data || {}),
@@ -315,7 +351,6 @@ function confirmarMutacionSincronizada(keys: string[], timestampAtStart: number)
   let removedCount = 0;
   for (const key of keys) {
     const current = pendingOpsMap.get(key);
-    // Solo eliminar de la cola si no hubo otra edición más reciente sobre el mismo documento
     if (current && current.updatedAtMs <= timestampAtStart) {
       pendingOpsMap.delete(key);
       removedCount++;
@@ -323,50 +358,77 @@ function confirmarMutacionSincronizada(keys: string[], timestampAtStart: number)
   }
   if (removedCount > 0) {
     guardarColaPendiente(pendingOpsMap);
-    if (pendingOpsMap.size === 0 && isCurrentlySyncing) {
-      isCurrentlySyncing = false;
-      marcarSincronizadoBrevemente(removedCount);
+    if (pendingOpsMap.size === 0) {
+      lastSyncError = null;
+      if (isCurrentlySyncing) {
+        isCurrentlySyncing = false;
+        marcarSincronizadoBrevemente(removedCount);
+      }
     }
     notifyStatusListeners();
   }
 }
 
 /**
- * Ejecuta una promesa de escritura de Firestore sin bloquear la interfaz cuando no hay conexión.
- * Firestore escribe en la caché local IndexedDB inmediatamente (< 25 ms), pero la promesa original
- * no se resuelve hasta que el servidor responde. Si el dispositivo está offline (o la red tarda > 450 ms),
- * resolvemos tras persistir en local y mantenemos el seguimiento en segundo plano.
+ * Ejecuta una escritura en Firestore garantizando persistencia real:
+ * - Siempre registra la mutación en cola local ANTES de enviarla (para no perder nunca cambios en iPad/WiFi inestable).
+ * - Cuando hay conexión, espera confirmación real del servidor (hasta 7 segundos).
+ * - Si confirma, limpia de la cola.
+ * - Si hay error de permisos/validación, limpia de la cola y lanza el error para avisar al usuario.
+ * - Si hay corte de red, timeout o límite temporal, conserva el cambio en cola local y muestra aviso para reintento automático.
  */
-async function ejecutarEscrituraNoBloqueante(
+async function ejecutarEscrituraConConfirmacion(
   writePromise: Promise<any>,
   keys: string[],
   timestampMs: number
 ): Promise<void> {
-  const handledPromise = writePromise
-    .then(() => {
-      if (isBrowserOnline) {
-        confirmarMutacionSincronizada(keys, timestampMs);
-      }
-    })
-    .catch(err => {
-      console.warn('Aviso en escritura Firestore en segundo plano:', err);
-      // Si estamos online y Firestore rechazó la escritura (ej. permisos), limpiar de la cola para que no quede colgada como pendiente
-      if (isBrowserOnline && err?.code !== 'unavailable') {
-        confirmarMutacionSincronizada(keys, timestampMs);
-      }
-    });
-
   if (!isBrowserOnline) {
-    // Dar margen de 30ms para que Firestore actualice su caché local IndexedDB antes de refrescar la vista
+    writePromise
+      .then(() => confirmarMutacionSincronizada(keys, timestampMs))
+      .catch(() => {
+        // Permanece en pendingOpsMap hasta que vuelva la conexión
+      });
     await new Promise(resolve => setTimeout(resolve, 30));
     return;
   }
 
-  // Si estamos online pero la conexión del gimnasio es inestable o lenta (> 450ms), no bloquear la pantalla
+  let finished = false;
+  let hardError: any = null;
+
+  const tracked = writePromise
+    .then(() => {
+      finished = true;
+      confirmarMutacionSincronizada(keys, timestampMs);
+    })
+    .catch(err => {
+      finished = true;
+      console.warn('Error al guardar en Firestore:', err);
+      if (!isRetryableFirestoreError(err)) {
+        confirmarMutacionSincronizada(keys, timestampMs);
+        lastSyncError = formatFriendlySyncError(err);
+        notifyStatusListeners();
+        hardError = err;
+      } else {
+        // Mantener en cola pendiente para reintento automático
+        lastSyncError = formatFriendlySyncError(err);
+        notifyStatusListeners();
+      }
+    });
+
   await Promise.race([
-    handledPromise,
-    new Promise<void>(resolve => setTimeout(resolve, 450))
+    tracked,
+    new Promise<void>(resolve => setTimeout(resolve, WRITE_SERVER_CONFIRM_TIMEOUT_MS))
   ]);
+
+  if (hardError) {
+    throw hardError;
+  }
+
+  if (!finished && pendingOpsMap.size > 0) {
+    // La escritura sigue pendiente de confirmación del servidor: avisar discretamente en el banner
+    lastSyncError = 'Sincronizando cambio con la nube... No cierres la app hasta confirmar.';
+    notifyStatusListeners();
+  }
 }
 
 // ============================================================================
@@ -378,29 +440,28 @@ export async function updateDoc(
   data: Record<string, any>
 ): Promise<void> {
   const { collectionName, docId } = extraerInfoRef(ref);
+  invalidarCatalogoCache(collectionName);
   const { enrichedData, nowMs, fieldTimestamps } = enriquecerPayloadConTimestamps(
     collectionName,
     data
   );
-  const keys: string[] = [];
-  if (!isBrowserOnline) {
-    keys.push(
-      registrarMutacionEnCola({
-        collectionName,
-        docId,
-        type: 'update',
-        data: enrichedData,
-        merge: true,
-        nowMs,
-        fieldTimestamps
-      })
-    );
-  }
+  const key = registrarMutacionEnCola({
+    collectionName,
+    docId,
+    type: 'update',
+    data: enrichedData,
+    merge: true,
+    nowMs,
+    fieldTimestamps
+  });
 
-  const p = fbUpdateDoc(ref, enrichedData).catch(() =>
-    fbSetDoc(ref, enrichedData, { merge: true })
-  );
-  await ejecutarEscrituraNoBloqueante(p, keys, nowMs);
+  const p = fbUpdateDoc(ref, enrichedData).catch(err => {
+    if (err?.code === 'not-found') {
+      return fbSetDoc(ref, enrichedData, { merge: true });
+    }
+    throw err;
+  });
+  await ejecutarEscrituraConConfirmacion(p, [key], nowMs);
 }
 
 export async function setDoc(
@@ -409,28 +470,24 @@ export async function setDoc(
   options?: SetOptions
 ): Promise<void> {
   const { collectionName, docId } = extraerInfoRef(ref);
+  invalidarCatalogoCache(collectionName);
   const isMerge = Boolean(options && ('merge' in options || 'mergeFields' in options));
   const { enrichedData, nowMs, fieldTimestamps } = enriquecerPayloadConTimestamps(
     collectionName,
     data
   );
-  const keys: string[] = [];
-  if (!isBrowserOnline) {
-    keys.push(
-      registrarMutacionEnCola({
-        collectionName,
-        docId,
-        type: 'set',
-        data: enrichedData,
-        merge: isMerge,
-        nowMs,
-        fieldTimestamps
-      })
-    );
-  }
+  const key = registrarMutacionEnCola({
+    collectionName,
+    docId,
+    type: 'set',
+    data: enrichedData,
+    merge: isMerge,
+    nowMs,
+    fieldTimestamps
+  });
 
   const p = options ? fbSetDoc(ref, enrichedData, options) : fbSetDoc(ref, enrichedData);
-  await ejecutarEscrituraNoBloqueante(p, keys, nowMs);
+  await ejecutarEscrituraConConfirmacion(p, [key], nowMs);
 }
 
 export async function addDoc(
@@ -439,48 +496,40 @@ export async function addDoc(
 ): Promise<DocumentReference<any>> {
   const newDocRef = doc(colRef);
   const { collectionName, docId } = extraerInfoRef(newDocRef);
+  invalidarCatalogoCache(collectionName);
   const { enrichedData, nowMs, fieldTimestamps } = enriquecerPayloadConTimestamps(
     collectionName,
     data
   );
-  const keys: string[] = [];
-  if (!isBrowserOnline) {
-    keys.push(
-      registrarMutacionEnCola({
-        collectionName,
-        docId,
-        type: 'set',
-        data: enrichedData,
-        merge: false,
-        nowMs,
-        fieldTimestamps
-      })
-    );
-  }
+  const key = registrarMutacionEnCola({
+    collectionName,
+    docId,
+    type: 'set',
+    data: enrichedData,
+    merge: false,
+    nowMs,
+    fieldTimestamps
+  });
 
   const p = fbSetDoc(newDocRef, enrichedData);
-  await ejecutarEscrituraNoBloqueante(p, keys, nowMs);
+  await ejecutarEscrituraConConfirmacion(p, [key], nowMs);
   return newDocRef;
 }
 
 export async function deleteDoc(ref: DocumentReference<any>): Promise<void> {
   const { collectionName, docId } = extraerInfoRef(ref);
+  invalidarCatalogoCache(collectionName);
   const nowMs = Date.now();
-  const keys: string[] = [];
-  if (!isBrowserOnline) {
-    keys.push(
-      registrarMutacionEnCola({
-        collectionName,
-        docId,
-        type: 'delete',
-        nowMs,
-        fieldTimestamps: {}
-      })
-    );
-  }
+  const key = registrarMutacionEnCola({
+    collectionName,
+    docId,
+    type: 'delete',
+    nowMs,
+    fieldTimestamps: {}
+  });
 
   const p = fbDeleteDoc(ref);
-  await ejecutarEscrituraNoBloqueante(p, keys, nowMs);
+  await ejecutarEscrituraConConfirmacion(p, [key], nowMs);
 }
 
 export function writeBatch(firestoreInstance: Firestore = db) {
@@ -491,24 +540,23 @@ export function writeBatch(firestoreInstance: Firestore = db) {
   return {
     set(ref: DocumentReference<any>, data: Record<string, any>, options?: SetOptions) {
       const { collectionName, docId } = extraerInfoRef(ref);
+      invalidarCatalogoCache(collectionName);
       const isMerge = Boolean(options && ('merge' in options || 'mergeFields' in options));
       const { enrichedData, nowMs, fieldTimestamps } = enriquecerPayloadConTimestamps(
         collectionName,
         data
       );
       batchTimestamp = Math.max(batchTimestamp, nowMs);
-      if (!isBrowserOnline) {
-        const key = registrarMutacionEnCola({
-          collectionName,
-          docId,
-          type: 'set',
-          data: enrichedData,
-          merge: isMerge,
-          nowMs,
-          fieldTimestamps
-        });
-        batchKeys.push(key);
-      }
+      const key = registrarMutacionEnCola({
+        collectionName,
+        docId,
+        type: 'set',
+        data: enrichedData,
+        merge: isMerge,
+        nowMs,
+        fieldTimestamps
+      });
+      batchKeys.push(key);
       if (options) {
         realBatch.set(ref, enrichedData, options);
       } else {
@@ -518,46 +566,44 @@ export function writeBatch(firestoreInstance: Firestore = db) {
     },
     update(ref: DocumentReference<any>, data: Record<string, any>) {
       const { collectionName, docId } = extraerInfoRef(ref);
+      invalidarCatalogoCache(collectionName);
       const { enrichedData, nowMs, fieldTimestamps } = enriquecerPayloadConTimestamps(
         collectionName,
         data
       );
       batchTimestamp = Math.max(batchTimestamp, nowMs);
-      if (!isBrowserOnline) {
-        const key = registrarMutacionEnCola({
-          collectionName,
-          docId,
-          type: 'update',
-          data: enrichedData,
-          merge: true,
-          nowMs,
-          fieldTimestamps
-        });
-        batchKeys.push(key);
-      }
+      const key = registrarMutacionEnCola({
+        collectionName,
+        docId,
+        type: 'update',
+        data: enrichedData,
+        merge: true,
+        nowMs,
+        fieldTimestamps
+      });
+      batchKeys.push(key);
       realBatch.set(ref, enrichedData, { merge: true });
       return this;
     },
     delete(ref: DocumentReference<any>) {
       const { collectionName, docId } = extraerInfoRef(ref);
+      invalidarCatalogoCache(collectionName);
       const nowMs = Date.now();
       batchTimestamp = Math.max(batchTimestamp, nowMs);
-      if (!isBrowserOnline) {
-        const key = registrarMutacionEnCola({
-          collectionName,
-          docId,
-          type: 'delete',
-          nowMs,
-          fieldTimestamps: {}
-        });
-        batchKeys.push(key);
-      }
+      const key = registrarMutacionEnCola({
+        collectionName,
+        docId,
+        type: 'delete',
+        nowMs,
+        fieldTimestamps: {}
+      });
+      batchKeys.push(key);
       realBatch.delete(ref);
       return this;
     },
     async commit(): Promise<void> {
       const p = realBatch.commit();
-      await ejecutarEscrituraNoBloqueante(p, batchKeys, batchTimestamp);
+      await ejecutarEscrituraConConfirmacion(p, batchKeys, batchTimestamp);
     }
   };
 }
@@ -570,11 +616,12 @@ export async function sincronizarCambiosPendientesAhora(): Promise<void> {
   if (!isBrowserOnline || isCurrentlySyncing) return;
 
   const entries = Array.from(pendingOpsMap.values());
-  const countToSync = entries.length;
-  if (countToSync === 0) return;
+  if (entries.length === 0) return;
 
   isCurrentlySyncing = true;
   notifyStatusListeners();
+
+  let syncedCount = 0;
 
   try {
     await enableNetwork(db);
@@ -585,129 +632,106 @@ export async function sincronizarCambiosPendientesAhora(): Promise<void> {
 
         if (entry.type === 'delete') {
           await fbDeleteDoc(docRef);
-          continue;
-        }
+        } else if (entry.data) {
+          if (entry.merge || entry.type === 'update') {
+            let mergedDone = false;
+            try {
+              const serverSnap = await getDocFromServer(docRef);
+              if (serverSnap.exists()) {
+                const serverData = serverSnap.data() || {};
+                const serverFieldTs: Record<string, number> =
+                  serverData._field_ts && typeof serverData._field_ts === 'object'
+                    ? serverData._field_ts
+                    : {};
+                const serverDocTs = Number(serverData.updated_at_ms || 0);
 
-        if (!entry.data) {
-          continue;
-        }
+                const mergedPayload: Record<string, any> = {};
+                const mergedFieldTs: Record<string, number> = { ...serverFieldTs };
+                let anyLocalFieldWon = false;
 
-        if (entry.merge || entry.type === 'update') {
-          try {
-            const serverSnap = await getDocFromServer(docRef);
-            if (serverSnap.exists()) {
-              const serverData = serverSnap.data() || {};
-              const serverFieldTs: Record<string, number> =
-                serverData._field_ts && typeof serverData._field_ts === 'object'
-                  ? serverData._field_ts
-                  : {};
-              const serverDocTs = Number(serverData.updated_at_ms || 0);
+                for (const [fieldKey, localVal] of Object.entries(entry.data)) {
+                  if (fieldKey === 'updated_at_ms' || fieldKey === '_field_ts') continue;
+                  const localTs = Number(entry.fieldTimestamps?.[fieldKey] || entry.updatedAtMs || 0);
+                  const remoteTs = Number(serverFieldTs[fieldKey] || serverDocTs || 0);
 
-              const mergedPayload: Record<string, any> = {};
-              const mergedFieldTs: Record<string, number> = { ...serverFieldTs };
-              let anyLocalFieldWon = false;
-
-              for (const [fieldKey, localVal] of Object.entries(entry.data)) {
-                if (fieldKey === 'updated_at_ms' || fieldKey === '_field_ts') continue;
-                const localTs = Number(entry.fieldTimestamps?.[fieldKey] || entry.updatedAtMs || 0);
-                const remoteTs = Number(serverFieldTs[fieldKey] || serverDocTs || 0);
-
-                if (localTs >= remoteTs) {
-                  mergedPayload[fieldKey] = localVal;
-                  mergedFieldTs[fieldKey] = localTs;
-                  anyLocalFieldWon = true;
+                  if (localTs >= remoteTs) {
+                    mergedPayload[fieldKey] = localVal;
+                    mergedFieldTs[fieldKey] = localTs;
+                    anyLocalFieldWon = true;
+                  }
                 }
-              }
 
-              if (anyLocalFieldWon) {
-                mergedPayload.updated_at_ms = Math.max(entry.updatedAtMs, serverDocTs);
-                mergedPayload._field_ts = mergedFieldTs;
-                await fbSetDoc(docRef, mergedPayload, { merge: true });
+                if (anyLocalFieldWon) {
+                  mergedPayload.updated_at_ms = Math.max(entry.updatedAtMs, serverDocTs);
+                  mergedPayload._field_ts = mergedFieldTs;
+                  await fbSetDoc(docRef, mergedPayload, { merge: true });
+                }
+                mergedDone = true;
               }
-            } else {
+            } catch (readErr: any) {
+              if (readErr?.code === 'resource-exhausted' || readErr?.code === 'unavailable') {
+                throw readErr;
+              }
+              // Si el documento aún no existe o falló la lectura puntual, intentamos setDoc merge
+            }
+
+            if (!mergedDone) {
               await fbSetDoc(docRef, entry.data, { merge: true });
             }
-          } catch {
-            await fbSetDoc(docRef, entry.data, { merge: true });
+          } else {
+            await fbSetDoc(docRef, entry.data);
           }
-        } else {
-          await fbSetDoc(docRef, entry.data);
         }
-      } catch (entryErr) {
-        console.warn(`Descartando mutación pendiente no aplicable (${entry.key}):`, entryErr);
-      } finally {
-        pendingOpsMap.delete(entry.key);
-        guardarColaPendiente(pendingOpsMap);
+
+        // Solo borrar de la cola cuando el servidor confirmó la escritura
+        const latest = pendingOpsMap.get(entry.key);
+        if (latest && latest.updatedAtMs <= entry.updatedAtMs) {
+          pendingOpsMap.delete(entry.key);
+          guardarColaPendiente(pendingOpsMap);
+          syncedCount++;
+          notifyStatusListeners();
+        }
+      } catch (entryErr: any) {
+        console.warn(`Error sincronizando mutación pendiente (${entry.key}):`, entryErr);
+        lastSyncError = formatFriendlySyncError(entryErr);
+        if (!isRetryableFirestoreError(entryErr)) {
+          // Error permanente (permisos/validación): retirar para no bloquear el resto
+          pendingOpsMap.delete(entry.key);
+          guardarColaPendiente(pendingOpsMap);
+        }
         notifyStatusListeners();
       }
     }
 
-    await waitForPendingWrites(db);
-    guardarColaPendiente(pendingOpsMap);
-
-    isCurrentlySyncing = false;
-    marcarSincronizadoBrevemente(countToSync);
-  } catch (err) {
+    if (pendingOpsMap.size === 0) {
+      try {
+        await waitForPendingWrites(db);
+      } catch {
+        // ignore wait timeout
+      }
+      lastSyncError = null;
+      if (syncedCount > 0) {
+        marcarSincronizadoBrevemente(syncedCount);
+      }
+    }
+  } catch (err: any) {
     console.warn('Aviso durante sincronización offline:', err);
+    lastSyncError = formatFriendlySyncError(err);
   } finally {
     isCurrentlySyncing = false;
     notifyStatusListeners();
   }
 }
 
-const OFFLINE_PRELOAD_TTL_MS = 6 * 60 * 60 * 1000; // 6 horas (IndexedDB ya persiste entre recargas)
-
 /**
- * Precarga silenciosamente en IndexedDB los catálogos y sesiones del trimestre activo
- * cuando hay conexión, con control de frecuencia para no repetir lecturas masivas en cada recarga.
+ * Desactivada la precarga masiva de colecciones completas para proteger la cuota diaria de lecturas de Firestore.
+ * Los catálogos (clientes, ejercicios, plantillas) se cachean bajo demanda en catalogCacheService.
  */
 export async function precargarDatosOfflineEnSegundoPlano(): Promise<void> {
-  if (!isBrowserOnline || cacheWarmed) return;
-  cacheWarmed = true;
-
-  const envSlug = isProduction ? 'prod' : 'dev';
-  const cooldownKey = `gym_offline_last_warm_ts_v1_${envSlug}`;
-  try {
-    const lastWarmRaw = localStorage.getItem(cooldownKey);
-    const lastWarmTs = lastWarmRaw ? Number(lastWarmRaw) : 0;
-    if (lastWarmTs > 0 && Date.now() - lastWarmTs < OFFLINE_PRELOAD_TTL_MS) {
-      return;
-    }
-  } catch {
-    // ignore storage errors
-  }
-
-  try {
-    const now = new Date();
-    const desde = new Date(Date.UTC(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0));
-    const hasta = new Date(Date.UTC(now.getFullYear(), now.getMonth() + 2, 0, 23, 59, 59));
-
-    await Promise.allSettled([
-      getDocs(query(collection(db, 'maestros'), where('seccion', '>', ''))),
-      getDocs(collection(db, 'clientes')),
-      getDocs(collection(db, 'ejercicios')),
-      getDocs(collection(db, 'plantillas_sesiones')),
-      getDocs(
-        query(
-          collection(db, 'agenda_sesiones'),
-          where('fecha_hora_inicio', '>=', desde),
-          where('fecha_hora_inicio', '<=', hasta)
-        )
-      ),
-      getDocs(query(collection(db, 'agenda_sesiones'), where('sin_fecha', '==', true)))
-    ]);
-
-    try {
-      localStorage.setItem(cooldownKey, String(Date.now()));
-    } catch {
-      // ignore storage errors
-    }
-  } catch {
-    // Silencioso en segundo plano
-  }
+  return;
 }
 
-// Inicializar listeners de red del navegador
+// Inicializar listeners de red y ciclo de vida (clave en iPadOS Safari al despertar la tablet)
 if (typeof window !== 'undefined') {
   if (!navigator.onLine) {
     isBrowserOnline = false;
@@ -730,4 +754,26 @@ if (typeof window !== 'undefined') {
     notifyStatusListeners();
     sincronizarCambiosPendientesAhora();
   });
+
+  // Al volver de reposo o cambiar de app en iPad Safari, reintentar pendientes inmediatamente
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && navigator.onLine && pendingOpsMap.size > 0) {
+      isBrowserOnline = true;
+      sincronizarCambiosPendientesAhora();
+    }
+  });
+
+  window.addEventListener('pageshow', () => {
+    if (navigator.onLine && pendingOpsMap.size > 0) {
+      isBrowserOnline = true;
+      sincronizarCambiosPendientesAhora();
+    }
+  });
+
+  // Reintento periódico ligero únicamente si existen mutaciones sin confirmar (0 lecturas cuando pendingOpsMap está vacío)
+  setInterval(() => {
+    if (isBrowserOnline && pendingOpsMap.size > 0 && !isCurrentlySyncing) {
+      sincronizarCambiosPendientesAhora();
+    }
+  }, AUTO_RETRY_INTERVAL_MS);
 }
