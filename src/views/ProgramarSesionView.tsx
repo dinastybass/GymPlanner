@@ -16,6 +16,7 @@ import {
 } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import {
   cargarCatalogoMaestros,
   extraerListaMaster,
@@ -883,21 +884,7 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
     );
   };
 
-  const guardarEjercicioRef = useRef(guardarEjercicio);
-  guardarEjercicioRef.current = guardarEjercicio;
-
-  useEffect(() => {
-    if (!modalAddOpen) return;
-    const handleWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter') return;
-      if (exPanelOpen) return;
-      e.preventDefault();
-      e.stopPropagation();
-      guardarEjercicioRef.current();
-    };
-    window.addEventListener('keydown', handleWindowKeyDown);
-    return () => window.removeEventListener('keydown', handleWindowKeyDown);
-  }, [modalAddOpen, exPanelOpen]);
+  useModalEnterSubmit(modalAddOpen, guardarEjercicio, exPanelOpen || matPanelOpen);
 
   // --- Modal Importar Plantilla ---
   const confirmarImportacion = async () => {
@@ -950,21 +937,11 @@ export const ProgramarSesionView: React.FC<ProgramarSesionViewProps> = ({
     }
   };
 
-  const confirmarImportacionRef = useRef(confirmarImportacion);
-  confirmarImportacionRef.current = confirmarImportacion;
-
-  useEffect(() => {
-    if (!modalImportarOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Enter' && !importing && selectedPlantillaId) {
-        e.preventDefault();
-        e.stopPropagation();
-        confirmarImportacionRef.current();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [modalImportarOpen, importing, selectedPlantillaId]);
+  useModalEnterSubmit(
+    modalImportarOpen,
+    confirmarImportacion,
+    importing || !selectedPlantillaId
+  );
 
   // --- Modal Enviar Rutina Reutilizable ---
   const abrirModalEnviar = () => {

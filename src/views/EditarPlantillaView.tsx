@@ -5,6 +5,7 @@ import { updateDoc } from '../services/offlineSyncService';
 import { getEjerciciosCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import {
   cargarCatalogoMaestros,
   extraerListaMaster,
@@ -807,38 +808,8 @@ export const EditarPlantillaView: React.FC<EditarPlantillaViewProps> = ({
     );
   };
 
-  const guardarInfoPlantillaRef = useRef(guardarInfoPlantilla);
-  guardarInfoPlantillaRef.current = guardarInfoPlantilla;
-
-  useEffect(() => {
-    if (!modalEditInfoOpen) return;
-    const handleInfoKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter') return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (!savingInfo) {
-        guardarInfoPlantillaRef.current();
-      }
-    };
-    window.addEventListener('keydown', handleInfoKeyDown);
-    return () => window.removeEventListener('keydown', handleInfoKeyDown);
-  }, [modalEditInfoOpen, savingInfo]);
-
-  const guardarEjercicioRef = useRef(guardarEjercicio);
-  guardarEjercicioRef.current = guardarEjercicio;
-
-  useEffect(() => {
-    if (!modalAddOpen) return;
-    const handleWindowKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Enter') return;
-      if (exPanelOpen) return;
-      e.preventDefault();
-      e.stopPropagation();
-      guardarEjercicioRef.current();
-    };
-    window.addEventListener('keydown', handleWindowKeyDown);
-    return () => window.removeEventListener('keydown', handleWindowKeyDown);
-  }, [modalAddOpen, exPanelOpen]);
+  useModalEnterSubmit(modalEditInfoOpen, guardarInfoPlantilla, savingInfo);
+  useModalEnterSubmit(modalAddOpen, guardarEjercicio, exPanelOpen || matPanelOpen);
 
   if (loading) {
     return (

@@ -12,6 +12,7 @@ import {
 } from '../services/maestrosService';
 import { coincideBusqueda } from '../utils/helpers';
 import { confirmarDialogo } from '../utils/confirmDialog';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import {
   limpiarSesionesAntiguasYEjerciciosHuerfanos,
   contarReferenciasEjercicio,
@@ -358,6 +359,8 @@ export const EjerciciosView: React.FC<EjerciciosViewProps> = ({ onNavigate }) =>
       setSaving(false);
     }
   };
+
+  useModalEnterSubmit(modalOpen, guardarEjercicio, saving || Boolean(activeDropdown));
 
   const eliminarEjercicio = async (id: string, nombre: string) => {
     const ejPrevio = ejerciciosData.find(x => x.id === id);
@@ -891,20 +894,7 @@ export const EjerciciosView: React.FC<EjerciciosViewProps> = ({ onNavigate }) =>
       {/* Modal Nuevo / Editar Ejercicio */}
       {modalOpen && (
         <div className="modal-overlay" style={{ display: 'flex' }}>
-          <div
-            className="modal-content"
-            onKeyDown={e => {
-              if (
-                e.key === 'Enter' &&
-                !activeDropdown &&
-                (e.target as HTMLElement)?.tagName !== 'TEXTAREA' &&
-                !saving
-              ) {
-                e.preventDefault();
-                guardarEjercicio();
-              }
-            }}
-          >
+          <div className="modal-content">
             <button
               type="button"
               className="modal-close"

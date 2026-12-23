@@ -1,9 +1,10 @@
 import React, { useState, useEffect } from 'react';
 import { db } from '../firebase';
 import { collection, getDocs, getDoc, doc, query, where } from 'firebase/firestore';
-import { setDoc, updateDoc, writeBatch } from '../services/offlineSyncService';
+import { addDoc, setDoc, updateDoc, writeBatch } from '../services/offlineSyncService';
 import { EjercicioSesion } from '../types';
 import { CustomDropdown } from './CustomDropdown';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import {
   cargarCatalogoMaestros,
   extraerListaMaster,
@@ -52,6 +53,8 @@ function esTipoSmallGroup(tipoRaw: any): boolean {
   const t = String(tipoRaw || '').trim().toLowerCase();
   return t.includes('small') || t.includes('group') || t === 'sg' || t === 's.g.';
 }
+
+const NEW_SIN_FECHA_VALUE = '__NEW_SIN_FECHA__';
 
 function isSessionCompletedOrCancelled(data: any): boolean {
   if (!data) return false;
@@ -336,16 +339,17 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
       .finally(() => setLoadingSesiones(false));
   }, [selectedCliente, excludeSessionId]);
 
-  if (!isOpen) return null;
-
-  const currentTargetSession = sesiones.find(s => s.id === selectedSesion);
+  const isCreatingNewSinFecha = mode === 'cliente' && selectedSesion === NEW_SIN_FECHA_VALUE;
+  const currentTargetSession = isCreatingNewSinFecha
+    ? undefined
+    : sesiones.find(s => s.id === selectedSesion);
   const currentTargetSgSlot = sgSlots.find(s => s.slotKey === selectedSgSlotKey);
 
   const targetExercisesCount =
     mode === 'small_group'
       ? currentTargetSgSlot?.ejercicios?.length || 0
       : currentTargetSession?.ejercicios?.length || 0;
-  const targetHasExercises = targetExercisesCount > 0;
+  const targetHasExercises = !isCreatingNewSinFecha && targetExercisesCount > 0;
 
   const actualizarSlotSmallGroup = async (
     fechaHoraInicio: any,
@@ -446,8 +450,8 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
     showToast(`➡️ Rutina enviada exitosamente a ${labelDestino}`);
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!ejercicios || ejercicios.length === 0) {
       alert('No hay ejercicios para enviar.');
       return;
@@ -503,13 +507,61 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
           return;
         }
 
+        const targetClientObj = clientes.find(c => c.id === selectedCliente);
+        const targetClientName = targetClientObj?.name || 'Cliente';
+
+        if (selectedSesion === NEW_SIN_FECHA_VALUE) {
+          const author = localStorage.getItem('gym_user_name') || 'Usuario';
+          const fechaEdicion = new Date();
+          const newSinFechaPayload = {
+            id_cliente: selectedCliente,
+            cliente_nombre: targetClientName,
+            tipo_sesion: 'Sesión Individual',
+            sin_fecha: true,
+            fecha_hora_inicio: null,
+            fecha_creacion_sin_fecha: fechaEdicion,
+            estado: 'Pendiente',
+            estado_sesion: 'Pendiente',
+            ejercicios: ejerciciosAClonar,
+            intensidad: intensidadNorm,
+            Intensidad: intensidadNorm,
+            intensidad_sesion: intensidadNorm,
+            programado_por: author,
+            ultimo_editor: author,
+            fecha_programacion: fechaEdicion,
+            fecha_ultima_edicion: fechaEdicion,
+            orden_customizado: true
+          };
+
+          const createdRef = await addDoc(collection(db, 'agenda_sesiones'), newSinFechaPayload);
+
+          pushAction({
+            label: `Enviar rutina sin fecha a ${targetClientName}`,
+            undoOps: [{ type: 'delete', collection: 'agenda_sesiones', id: createdRef.id }],
+            redoOps: [
+              {
+                type: 'set',
+                collection: 'agenda_sesiones',
+                id: createdRef.id,
+                data: newSinFechaPayload,
+                merge: false
+              }
+            ],
+            showToast: true,
+            toastMessage: `📌 Rutina enviada como nueva sesión sin fecha para ${targetClientName}`
+          });
+
+          showToast(`📌 Rutina enviada como nueva sesión sin fecha para ${targetClientName}`);
+          onClose();
+          if (onSuccess) onSuccess();
+          return;
+        }
+
         const sesionDestinoSnap = await getDoc(doc(db, 'agenda_sesiones', selectedSesion));
         if (!sesionDestinoSnap.exists()) {
           throw new Error('La sesión de destino no existe en la base de datos.');
         }
         const dataDestino = sesionDestinoSnap.data();
-        const targetClientObj = clientes.find(c => c.id === selectedCliente);
-        const targetClientName = targetClientObj?.name || 'Cliente';
 
         if (esTipoSmallGroup(dataDestino.tipo_sesion) && dataDestino.fecha_hora_inicio) {
           await actualizarSlotSmallGroup(
@@ -685,7 +737,12 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
   const isSubmitDisabled =
     saving ||
     (mode === 'cliente' && (!selectedSesion || !selectedCliente)) ||
-    (mode === 'small_group' && !selectedSgSlotKey);
+    (mode === 'small_group' && !selectedSgSlotKey) ||
+    (mode === 'plantilla' && (!plantillaNombre.trim() || !plantillaTipo || !plantillaNivel));
+
+  useModalEnterSubmit(isOpen, () => handleSubmit(), isSubmitDisabled);
+
+  if (!isOpen) return null;
 
   return (
     <div className="modal-overlay" style={{ display: 'flex' }} onClick={onClose}>
@@ -781,26 +838,27 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
                 <select
                   value={selectedSesion}
                   onChange={e => setSelectedSesion(e.target.value)}
-                  disabled={!selectedCliente || loadingSesiones || sesiones.length === 0}
+                  disabled={!selectedCliente || loadingSesiones}
                   style={{
                     width: '100%',
                     padding: '10px 12px',
                     borderRadius: '8px',
                     border: '1px solid #d1d5db',
                     fontSize: '0.9rem',
-                    background: (!selectedCliente || loadingSesiones || sesiones.length === 0) ? '#f8fafc' : '#ffffff',
-                    cursor: (!selectedCliente || loadingSesiones || sesiones.length === 0) ? 'not-allowed' : 'pointer'
+                    background: (!selectedCliente || loadingSesiones) ? '#f8fafc' : '#ffffff',
+                    cursor: (!selectedCliente || loadingSesiones) ? 'not-allowed' : 'pointer'
                   }}
                 >
                   {!selectedCliente ? (
                     <option value="">Primero selecciona un cliente arriba...</option>
                   ) : loadingSesiones ? (
                     <option value="">Buscando sesiones pendientes...</option>
-                  ) : sesiones.length === 0 ? (
-                    <option value="">Este cliente no tiene sesiones pendientes o disponibles</option>
                   ) : (
                     <>
                       <option value="">-- Elige una sesión de destino --</option>
+                      <option value={NEW_SIN_FECHA_VALUE}>
+                        📌 + Crear nueva sesión sin fecha [PT]
+                      </option>
                       {sesiones.map(s => {
                         const numEj = s.ejercicios ? s.ejercicios.length : 0;
                         const textEj = numEj > 0 ? `(${numEj} ej. programados)` : '(Vacía)';
@@ -830,6 +888,11 @@ export const SendRoutineModal: React.FC<SendRoutineModalProps> = ({
                     </>
                   )}
                 </select>
+                {selectedCliente && !loadingSesiones && sesiones.length === 0 && (
+                  <p style={{ margin: '6px 0 0 0', fontSize: '0.78rem', color: 'var(--text-muted)' }}>
+                    Este cliente no tiene sesiones pendientes en agenda, pero puedes enviarla como una nueva sesión sin fecha.
+                  </p>
+                )}
               </div>
 
               {targetHasExercises && renderOverwriteSelector()}

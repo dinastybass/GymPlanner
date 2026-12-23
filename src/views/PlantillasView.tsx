@@ -17,6 +17,7 @@ import {
   DEFAULT_INTENSIDADES_SESION
 } from '../utils/helpers';
 import { confirmarDialogo } from '../utils/confirmDialog';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 
 interface PlantillasViewProps {
   onNavigate: (tab: string, param?: string) => void;
@@ -253,6 +254,8 @@ export const PlantillasView: React.FC<PlantillasViewProps> = ({ onNavigate }) =>
     }
   };
 
+  useModalEnterSubmit(modalNuevaOpen, guardarPlantillaModal, savingNueva);
+
   const borrarPlantilla = async (e: React.MouseEvent, id: string, nombre: string) => {
     e.stopPropagation();
     if (
@@ -480,12 +483,6 @@ export const PlantillasView: React.FC<PlantillasViewProps> = ({ onNavigate }) =>
           <div
             className="modal-content"
             onClick={e => e.stopPropagation()}
-            onKeyDown={e => {
-              if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA' && !savingNueva) {
-                e.preventDefault();
-                guardarPlantillaModal();
-              }
-            }}
           >
             <button
               type="button"

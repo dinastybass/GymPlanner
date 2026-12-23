@@ -137,6 +137,7 @@ export const CustomDropdown: React.FC<CustomDropdownProps> = ({
       {isOpen && (
         <div
           className="dropdown-panel active"
+          data-dropdown-open="true"
           style={{
             position: 'absolute',
             top: 'calc(100% + 4px)',
@@ -160,6 +161,19 @@ export const CustomDropdown: React.FC<CustomDropdownProps> = ({
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (filteredOptions.length > 0) {
+                    handleSelect(filteredOptions[0].value);
+                  }
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setIsOpen(false);
+                }
+              }}
               placeholder={searchPlaceholder}
               style={{
                 width: '100%',
