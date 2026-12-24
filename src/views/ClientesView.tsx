@@ -13,6 +13,7 @@ import {
 } from '../services/maestrosService';
 import { coincideBusqueda, normalizarTextoBusqueda } from '../utils/helpers';
 import { confirmarDialogo } from '../utils/confirmDialog';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 
 interface ClientesViewProps {
   onNavigate: (tab: string, param?: string) => void;
@@ -295,6 +296,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ onNavigate }) => {
     }
   };
 
+  useModalEnterSubmit(modalAltaOpen, guardarNuevoCliente, savingAlta);
 
   const filtrados = clientesData.filter(c => {
     const matchText =
@@ -660,15 +662,7 @@ export const ClientesView: React.FC<ClientesViewProps> = ({ onNavigate }) => {
       {/* Modal Alta de Cliente */}
       {modalAltaOpen && (
         <div className="modal-overlay" style={{ display: 'flex' }}>
-          <div
-            className="modal-content large"
-            onKeyDown={e => {
-              if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA' && !savingAlta) {
-                e.preventDefault();
-                guardarNuevoCliente();
-              }
-            }}
-          >
+          <div className="modal-content large">
             <button
               type="button"
               className="modal-close"

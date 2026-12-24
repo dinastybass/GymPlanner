@@ -10,6 +10,7 @@ import {
 } from '../services/maestrosService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import {
   normalizarIntensidad,
   esSesionCompletada,
@@ -366,6 +367,8 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
       setModalPR(prev => ({ ...prev, saving: false }));
     }
   };
+
+  useModalEnterSubmit(modalPR.open, handleConfirmPR, modalPR.saving);
 
   // Grouping sessions
   const sesionesManana: any[] = [];
@@ -1153,12 +1156,6 @@ export const PlanificacionView: React.FC<PlanificacionViewProps> = ({ onNavigate
                 placeholder="Ej: 85.5"
                 value={modalPR.peso}
                 onChange={e => setModalPR(prev => ({ ...prev, peso: e.target.value }))}
-                onKeyDown={e => {
-                  if (e.key === 'Enter' && !modalPR.saving) {
-                    e.preventDefault();
-                    handleConfirmPR();
-                  }
-                }}
                 autoFocus
               />
             </div>

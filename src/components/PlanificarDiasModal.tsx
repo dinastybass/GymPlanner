@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { collection, query, where, getDocs } from 'firebase/firestore';
 import { db } from '../firebase';
 import { CustomDropdown } from './CustomDropdown';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import { useAuth } from '../context/AuthContext';
 import {
   esSesionCompletada,
@@ -363,8 +364,6 @@ export const PlanificarDiasModal: React.FC<PlanificarDiasModalProps> = ({
     return conflict;
   }, [planTipo, fechasPlanCalculadas, timeToRowMap, planHoraIni, aforoGlobalPorFila, ocupacionMaxima, separatorRow]);
 
-  if (!isOpen) return null;
-
   const handleToggleWeek = (wNum: number) => {
     const active = planSelectedWeeks.includes(wNum);
     setPlanSelectedWeeks(prev =>
@@ -405,8 +404,8 @@ export const PlanificarDiasModal: React.FC<PlanificarDiasModalProps> = ({
     setToggledDateOverrides({});
   };
 
-  const handleFormSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleFormSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!planClienteId) {
       alert('Por favor, selecciona un cliente.');
       return;
@@ -424,6 +423,16 @@ export const PlanificarDiasModal: React.FC<PlanificarDiasModalProps> = ({
       conCascadaAtras: planTipo === 'Individual' && sesionesPosterioresProgramadas.length > 0 && planCascadaAtras
     });
   };
+
+  useModalEnterSubmit(
+    isOpen,
+    () => {
+      handleFormSubmit();
+    },
+    saving || !planClienteId || fechasPlanCalculadas.length === 0
+  );
+
+  if (!isOpen) return null;
 
   const totalSeleccionadas = fechasPlanCalculadas.length;
 

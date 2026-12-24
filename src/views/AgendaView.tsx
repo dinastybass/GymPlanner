@@ -21,6 +21,7 @@ import { SendRoutineModal } from '../components/SendRoutineModal';
 import { ReprogramarSesionModal } from '../components/ReprogramarSesionModal';
 import { CancelarEliminarSesionModal } from '../components/CancelarEliminarSesionModal';
 import { PlanificarDiasModal, PlanificarSubmitPayload } from '../components/PlanificarDiasModal';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
 import {
@@ -1119,8 +1120,8 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
       .finally(() => setAsigLoadingSessions(false));
   }, [asigClienteId, asigModalOpen]);
 
-  const handleSubmitAsignarExistente = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmitAsignarExistente = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!asigClienteId) {
       alert("Por favor, selecciona un cliente.");
       return;
@@ -1231,6 +1232,20 @@ export const AgendaView: React.FC<AgendaViewProps> = ({ onNavigate }) => {
       setSavingAsig(false);
     }
   };
+
+  useModalEnterSubmit(
+    asigModalOpen,
+    () => {
+      handleSubmitAsignarExistente();
+    },
+    savingAsig ||
+      ubicarSinFechaModal.open ||
+      colisionMismoDiaModal.open ||
+      !asigClienteId ||
+      !asigFecha ||
+      !asigHora ||
+      !asigSelectedSessionId
+  );
 
   const handleSubmitPlanificar = async (payload: PlanificarSubmitPayload) => {
     const { tipo, clienteId, fechasUTC, horaIni, conCascadaAtras } = payload;

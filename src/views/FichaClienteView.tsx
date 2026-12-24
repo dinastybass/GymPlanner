@@ -12,6 +12,7 @@ import { updateDoc, deleteDoc, addDoc, writeBatch } from '../services/offlineSyn
 import { getClientesCatalogo, getEjerciciosCatalogo } from '../services/catalogCacheService';
 import { useAuth } from '../context/AuthContext';
 import { useUndo } from '../context/UndoContext';
+import { useModalEnterSubmit } from '../hooks/useModalEnterSubmit';
 import { clonarProfundoPreservandoFechas } from '../services/undoService';
 import {
   cargarCatalogoMaestros,
@@ -527,6 +528,8 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
     }
   };
 
+  useModalEnterSubmit(modalEditOpen, guardarEdicionCliente, savingEdit);
+
   // --- Session Actions ---
   const crearNuevaSesionSinFecha = async () => {
     if (!clientId) return;
@@ -838,6 +841,12 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
       setModalHistorialPR(prev => ({ ...prev, saving: false }));
     }
   };
+
+  useModalEnterSubmit(
+    modalHistorialPR.open && puedeCrearPR,
+    guardarNuevoPRDesdeModal,
+    modalHistorialPR.saving
+  );
 
   const borrarRegistroPR = async (idReg: string) => {
     if (
@@ -2254,15 +2263,7 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
       {/* Modal Editar Ficha de Cliente */}
       {modalEditOpen && (
         <div className="modal-overlay" style={{ display: 'flex' }}>
-          <div
-            className="modal-content"
-            onKeyDown={e => {
-              if (e.key === 'Enter' && (e.target as HTMLElement)?.tagName !== 'TEXTAREA' && !savingEdit) {
-                e.preventDefault();
-                guardarEdicionCliente();
-              }
-            }}
-          >
+          <div className="modal-content">
             <button
               type="button"
               className="modal-close"
@@ -2465,12 +2466,6 @@ export const FichaClienteView: React.FC<FichaClienteViewProps> = ({ clientId, on
                     onChange={e =>
                       setModalHistorialPR(prev => ({ ...prev, nuevoPeso: e.target.value }))
                     }
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && !modalHistorialPR.saving) {
-                        e.preventDefault();
-                        guardarNuevoPRDesdeModal();
-                      }
-                    }}
                   />
                 </div>
                 <button
